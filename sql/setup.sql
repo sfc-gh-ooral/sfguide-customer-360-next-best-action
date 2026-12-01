@@ -1,0 +1,447 @@
+-- ============================================================================
+-- Customer 360 and Next Best Action: Snowflake setup
+-- Synthetic data, illustrative scores. Not a credit, marketing-compliance or
+-- fair-lending review: offer eligibility and fair-lending review stay with the bank.
+-- ============================================================================
+-- Run top to bottom in a Snowsight SQL worksheet. No edits or find-and-replace.
+-- Measured run time and cost are in the README ("Expected cost and time").
+--
+-- Requires: ACCOUNTADMIN (or USERADMIN + SECURITYADMIN + SYSADMIN) to create the
+-- roles, warehouse and database. Enterprise Edition for Dynamic Data Masking.
+-- Cortex AI (AI_CLASSIFY, AI_COMPLETE), Cortex Analyst and Cortex Agents in your
+-- region or with cross-region inference enabled. Model explainability
+-- (`explain`) is a Preview feature.
+--
+-- Creates (sql/cleanup.sql drops all of it); changes nothing that already exists:
+--   roles      C360_ROLE (owns the pipeline), C360_BANKER_ROLE (sees PII),
+--              C360_MARKETING_ROLE (PII masked)
+--   warehouse  C360_WH  XSMALL, AUTO_SUSPEND = 60
+--   database   CUSTOMER_360_NBA with schemas RAW, FEATURES, ML, APP
+--   RAW        HOUSEHOLDS, CUSTOMERS, ACCOUNTS, BALANCES_MONTHLY, TRANSACTIONS,
+--              DIGITAL_SESSIONS, CAMPAIGN_TOUCHES, SERVICE_INTERACTIONS, OFFERS,
+--              SERVICE_NOTES_AI (AI_CLASSIFY output), generator function C360_U
+--   FEATURES   Dynamic Tables HOUSEHOLD_MONTHLY and CUSTOMER_PROFIT_MONTHLY;
+--              Feature Store entity HOUSEHOLD and feature view HOUSEHOLD_SIGNALS
+--   ML         models CHURN_MODEL and PROPENSITY_MODEL, procedures TRAIN_MODELS,
+--              SCORE_HOUSEHOLDS, RESCORE_HOUSEHOLD, tables MODEL_EVAL, HOUSEHOLD_SCORES
+--   APP        views for the app, semantic view C360_SV, agent C360_AGENT,
+--              tables NBA_ACTIONS and AI_SUMMARIES, masking policies
+-- ============================================================================
+
+-- --------------------------------------------------------------------------
+-- 0. Account level: three roles, nothing else
+-- --------------------------------------------------------------------------
+USE ROLE ACCOUNTADMIN;
+CREATE ROLE IF NOT EXISTS C360_ROLE COMMENT = 'Customer 360 example: owns only objects in CUSTOMER_360_NBA';
+CREATE ROLE IF NOT EXISTS C360_BANKER_ROLE COMMENT = 'Customer 360 example: relationship banker (sees customer PII)';
+CREATE ROLE IF NOT EXISTS C360_MARKETING_ROLE COMMENT = 'Customer 360 example: marketing analyst (PII masked)';
+GRANT ROLE C360_ROLE TO ROLE SYSADMIN;
+GRANT ROLE C360_BANKER_ROLE TO ROLE C360_ROLE;
+GRANT ROLE C360_MARKETING_ROLE TO ROLE C360_ROLE;
+SET my_user = CURRENT_USER();
+GRANT ROLE C360_ROLE TO USER IDENTIFIER($my_user);
+GRANT ROLE C360_BANKER_ROLE TO USER IDENTIFIER($my_user);
+GRANT ROLE C360_MARKETING_ROLE TO USER IDENTIFIER($my_user);
+GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE C360_ROLE;
+GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE C360_BANKER_ROLE;
+GRANT DATABASE ROLE SNOWFLAKE.CORTEX_USER TO ROLE C360_MARKETING_ROLE;
+
+USE ROLE SYSADMIN;
+CREATE WAREHOUSE IF NOT EXISTS C360_WH
+  WAREHOUSE_SIZE = XSMALL AUTO_SUSPEND = 60 AUTO_RESUME = TRUE INITIALLY_SUSPENDED = TRUE
+  COMMENT = 'Customer 360 and Next Best Action example';
+CREATE DATABASE IF NOT EXISTS CUSTOMER_360_NBA COMMENT = 'Customer 360 and Next Best Action example (synthetic data)';
+GRANT OWNERSHIP ON DATABASE CUSTOMER_360_NBA TO ROLE C360_ROLE COPY CURRENT GRANTS;
+GRANT USAGE, OPERATE ON WAREHOUSE C360_WH TO ROLE C360_ROLE;
+GRANT USAGE ON WAREHOUSE C360_WH TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON WAREHOUSE C360_WH TO ROLE C360_MARKETING_ROLE;
+
+-- Masking policies are applied by the schema owner (C360_ROLE); no account-level grant needed.
+USE ROLE C360_ROLE;
+USE WAREHOUSE C360_WH;
+CREATE SCHEMA IF NOT EXISTS CUSTOMER_360_NBA.RAW;
+CREATE SCHEMA IF NOT EXISTS CUSTOMER_360_NBA.FEATURES;
+CREATE SCHEMA IF NOT EXISTS CUSTOMER_360_NBA.ML;
+CREATE SCHEMA IF NOT EXISTS CUSTOMER_360_NBA.APP;
+USE SCHEMA CUSTOMER_360_NBA.RAW;
+
+-- --------------------------------------------------------------------------
+-- 1. Seeded generator. C360_U(id, k) is a deterministic number in [0, 1):
+--    every run produces the same households, balances and stories.
+--    Months 1..12 are December 2025 to November 2026; the as-of date is 2026-11-30.
+-- --------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION C360_X(ID NUMBER, K NUMBER) RETURNS NUMBER AS
+  'MOD(ID * 2654435761 + K * 40503 + 12345, 2147483647)';
+CREATE OR REPLACE FUNCTION C360_Y(ID NUMBER, K NUMBER) RETURNS NUMBER AS
+  'MOD(C360_X(ID, K) * C360_X(ID, K) + 7 * K + 1, 2147483647)';
+CREATE OR REPLACE FUNCTION C360_U(ID NUMBER, K NUMBER) RETURNS FLOAT AS
+  'MOD(C360_Y(ID, K) * C360_Y(ID, K) + ID, 2147483647)::FLOAT / 2147483647';
+
+CREATE OR REPLACE TABLE MONTHS AS
+SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) AS M,
+       DATEADD(MONTH, ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1, '2025-12-01'::DATE) AS MONTH_START
+FROM TABLE(GENERATOR(ROWCOUNT => 12));
+
+-- Household traits used only by the generator (dropped at the end of section 2).
+-- Planted stories: 417 (falling balances + outside brokerage), 1208 (unprofitable
+-- customer in a top-decile household), 2031 (one of the "Mass market, under 35"
+-- households sent the same card offer six times), 3150 (new payroll + home-purchase spend).
+CREATE OR REPLACE TEMPORARY TABLE GEN_HH AS
+WITH g AS (SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) AS N FROM TABLE(GENERATOR(ROWCOUNT => 4000))),
+base AS (
+  SELECT N,
+    CASE N WHEN 417 THEN 'Mass affluent' WHEN 1208 THEN 'Affluent' WHEN 2031 THEN 'Mass market' WHEN 3150 THEN 'Mass affluent'
+      ELSE CASE WHEN C360_U(N, 1) < 0.46 THEN 'Mass market' WHEN C360_U(N, 1) < 0.78 THEN 'Mass affluent'
+                WHEN C360_U(N, 1) < 0.93 THEN 'Affluent' ELSE 'Small business owner' END END AS SEGMENT,
+    CASE N WHEN 417 THEN 52 WHEN 1208 THEN 46 WHEN 2031 THEN 27 WHEN 3150 THEN 31 ELSE 22 + FLOOR(C360_U(N, 4) * 58) END AS AGE,
+    CASE N WHEN 417 THEN 2 WHEN 1208 THEN 2 WHEN 2031 THEN 1 WHEN 3150 THEN 2
+      ELSE 1 + IFF(C360_U(N, 6) < 0.55, 1, 0) + IFF(C360_U(N, 6) < 0.22, 1, 0) END AS MEMBERS,
+    GET(ARRAY_CONSTRUCT('Northeast', 'Southeast', 'Midwest', 'Southwest', 'West'), FLOOR(C360_U(N, 2) * 5)::INT)::STRING AS REGION,
+    CASE N WHEN 417 THEN 14 WHEN 1208 THEN 11 WHEN 2031 THEN 3 WHEN 3150 THEN 6 ELSE 1 + FLOOR(C360_U(N, 3) * 24) END AS TENURE_YEARS,
+    C360_U(N, 7) AS U_CHURN, 0.4 + 1.2 * C360_U(N, 8) AS WEALTH
+  FROM g),
+t AS (
+  SELECT b.*,
+    CASE SEGMENT WHEN 'Mass market' THEN 0.09 WHEN 'Mass affluent' THEN 0.07 WHEN 'Affluent' THEN 0.05 ELSE 0.08 END AS P_CHURN,
+    CASE SEGMENT WHEN 'Mass market' THEN 0 WHEN 'Mass affluent' THEN 1 WHEN 'Affluent' THEN 2 ELSE 3 END AS SEG_I
+  FROM base b)
+SELECT t.*,
+  IFF(N IN (417, 1208, 2031, 3150) OR U_CHURN >= P_CHURN, NULL, 7 + FLOOR(C360_U(N, 9) * 6)) AS CHURN_M,
+  IFF(N = 417 OR (N NOT IN (1208, 2031, 3150) AND U_CHURN >= P_CHURN AND U_CHURN < P_CHURN + 0.045), 1, 0) AS RISK_NOW,
+  -- products already held in December 2025
+  1 AS H_CHECKING,
+  IFF(N IN (417, 1208, 3150) OR (N <> 2031 AND C360_U(N, 12) < GET(ARRAY_CONSTRUCT(0.45, 0.7, 0.85, 0.6), SEG_I::INT)), 1, 0) AS H_SAVINGS,
+  IFF(N = 1208 OR (N NOT IN (417, 2031, 3150) AND C360_U(N, 13) < GET(ARRAY_CONSTRUCT(0.05, 0.2, 0.4, 0.15), SEG_I::INT)), 1, 0) AS H_CD,
+  IFF(N IN (417, 1208, 3150) OR (N <> 2031 AND C360_U(N, 14) < 0.5), 1, 0) AS H_CARD,
+  IFF(N = 1208 OR (N NOT IN (417, 2031, 3150) AND C360_U(N, 15) < GET(ARRAY_CONSTRUCT(0.15, 0.3, 0.4, 0.25), SEG_I::INT)), 1, 0) AS H_MORTGAGE,
+  IFF(N NOT IN (417, 1208, 2031, 3150) AND C360_U(N, 16) < 0.15, 1, 0) AS H_AUTO,
+  IFF(N = 417 OR (N NOT IN (1208, 2031, 3150) AND C360_U(N, 17) < 0.65), 1, 0) AS BROKER
+FROM t;
+
+-- Buying intent per product: a signal shows up in month I-1..I, and 60% open the product in month I+1.
+-- CD intent shows as visits to the CD rates page, savings intent as a checking-balance surge, card intent
+-- as large debit travel spend, auto intent as a dealership deposit, mortgage intent as a life event
+-- (new payroll deposit, then home inspection, title and moving spend).
+CREATE OR REPLACE TEMPORARY TABLE GEN_INTENT AS
+WITH p AS (
+  SELECT COLUMN1 AS PRODUCT, COLUMN2 AS PI, COLUMN3 AS RATE FROM VALUES
+    ('CD', 1, 0.12), ('SAVINGS', 2, 0.10), ('CARD', 3, 0.10), ('AUTO', 4, 0.07), ('MORTGAGE', 5, 0.06))
+SELECT h.N, p.PRODUCT, p.PI,
+  CASE WHEN h.N = 3150 AND p.PRODUCT = 'MORTGAGE' THEN 11 ELSE 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) END AS INTENT_M,
+  CASE WHEN h.N = 3150 THEN NULL
+       WHEN C360_U(h.N, 50 + p.PI) < 0.6 AND 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) + 1 <= 12
+       THEN 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) + 1 END AS ACQ_M
+FROM GEN_HH h JOIN p
+WHERE h.CHURN_M IS NULL AND h.RISK_NOW = 0
+  AND ((h.N = 3150 AND p.PRODUCT = 'MORTGAGE')
+       OR (h.N NOT IN (417, 1208, 2031, 3150) AND C360_U(h.N, 30 + p.PI) < p.RATE
+           AND CASE p.PRODUCT WHEN 'CD' THEN h.H_CD WHEN 'SAVINGS' THEN h.H_SAVINGS WHEN 'CARD' THEN h.H_CARD
+                              WHEN 'AUTO' THEN h.H_AUTO ELSE h.H_MORTGAGE END = 0));
+
+-- --------------------------------------------------------------------------
+-- 2. Raw tables
+-- --------------------------------------------------------------------------
+CREATE OR REPLACE TABLE HOUSEHOLDS AS
+SELECT 'H' || LPAD(N, 5, '0') AS HOUSEHOLD_ID,
+  CASE N WHEN 417 THEN 'Whitfield' WHEN 1208 THEN 'Raman' WHEN 2031 THEN 'Delgado' WHEN 3150 THEN 'Okafor'
+    ELSE GET(ARRAY_CONSTRUCT('Abbott','Bauer','Castillo','Dunn','Ellison','Farrow','Gallo','Hayes','Ibarra','Jensen','Kowalski','Lindqvist',
+      'Moreau','Nakamura','Oduya','Petrov','Quinn','Rinaldi','Sato','Tran','Underwood','Vance','Wexler','Yilmaz','Zhou','Albright','Brennan',
+      'Coleman','Diaz','Engel','Fischer','Grant','Holloway','Iyer','Jovanovic','Keane','Lam','Mendes','Novak','Ortiz','Park','Reyes','Sandoval',
+      'Thorne','Ueda','Varga','Walsh','Xu','Young','Zamora','Baptiste','Chen','Dovey','Esposito','Faulkner','Greer','Haddad','Ishikawa','Kaur','Lowell'),
+      FLOOR(C360_U(N, 5) * 60)::INT)::STRING END AS FAMILY_NAME,
+  SEGMENT, SEGMENT || ' · ' || CASE WHEN AGE < 35 THEN 'under 35' WHEN AGE < 55 THEN '35 to 54' ELSE '55 and over' END AS MARKETING_SEGMENT,
+  REGION, TENURE_YEARS, MEMBERS
+FROM GEN_HH;
+
+CREATE OR REPLACE TABLE CUSTOMERS AS
+WITH mem AS (SELECT h.*, m.VALUE::NUMBER AS MEMBER FROM GEN_HH h, LATERAL FLATTEN(ARRAY_CONSTRUCT(1, 2, 3)) m WHERE m.VALUE::NUMBER <= h.MEMBERS)
+SELECT 'C' || LPAD(m.N * 10 + m.MEMBER, 6, '0') AS CUSTOMER_ID, 'H' || LPAD(m.N, 5, '0') AS HOUSEHOLD_ID, m.MEMBER = 1 AS IS_PRIMARY,
+  CASE WHEN m.N = 417 AND m.MEMBER = 1 THEN 'Daniel' WHEN m.N = 417 THEN 'Renee'
+       WHEN m.N = 1208 AND m.MEMBER = 1 THEN 'Arjun' WHEN m.N = 1208 THEN 'Priya'
+       WHEN m.N = 2031 THEN 'Marisol' WHEN m.N = 3150 AND m.MEMBER = 1 THEN 'Chidi' WHEN m.N = 3150 THEN 'Ada'
+       ELSE GET(ARRAY_CONSTRUCT('Avery','Blake','Camila','Dev','Elena','Farah','Gabriel','Hana','Isaac','Jade','Kofi','Leah','Mateo','Nina',
+         'Omar','Paige','Rafael','Sana','Theo','Uma','Victor','Willa','Yusuf','Zara','Aaron','Bianca','Caleb','Dina','Ethan','Fiona',
+         'Grace','Hugo','Ines','Jonah','Kira','Luis','Maya','Noah','Olivia','Pavel','Rosa','Samir','Tessa','Vera','Wes','Yara','Zane',
+         'Alma','Bruno','Cleo'), FLOOR(C360_U(m.N * 10 + m.MEMBER, 18) * 50)::INT)::STRING END AS FIRST_NAME,
+  hh.FAMILY_NAME AS LAST_NAME,
+  IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE + IFF(m.MEMBER = 2, -3 + FLOOR(C360_U(m.N, 19) * 6), -m.AGE + 18 + FLOOR(C360_U(m.N, 20) * 6)))) AS AGE,
+  DATEADD(DAY, -FLOOR(C360_U(m.N * 10 + m.MEMBER, 21) * 360),
+          DATEADD(YEAR, -IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE - 3)), '2026-11-30'::DATE)) AS DATE_OF_BIRTH,
+  LOWER(LEFT(FIRST_NAME, 1) || '.' || hh.FAMILY_NAME) || m.N || '@example.com' AS EMAIL,
+  '(555) 01' || LPAD(MOD(m.N * 7 + m.MEMBER, 100), 2, '0') || '-' || LPAD(MOD(m.N * 13 + m.MEMBER * 7, 10000), 4, '0') AS PHONE
+FROM mem m JOIN HOUSEHOLDS hh ON hh.HOUSEHOLD_ID = 'H' || LPAD(m.N, 5, '0');
+
+-- One account per product per household; savings and CD belong to the second member in half of the
+-- two-person households. Household 1208: Priya holds only a low-balance checking account.
+CREATE OR REPLACE TEMPORARY TABLE GEN_ACCT AS
+WITH prod AS (
+  SELECT COLUMN1 AS PRODUCT, COLUMN2 AS PI FROM VALUES ('CHECKING', 0), ('CD', 1), ('SAVINGS', 2), ('CARD', 3), ('AUTO', 4), ('MORTGAGE', 5)),
+held AS (
+  SELECT h.N, p.PRODUCT, p.PI,
+    CASE p.PRODUCT WHEN 'CHECKING' THEN h.H_CHECKING WHEN 'CD' THEN h.H_CD WHEN 'SAVINGS' THEN h.H_SAVINGS WHEN 'CARD' THEN h.H_CARD
+                   WHEN 'AUTO' THEN h.H_AUTO ELSE h.H_MORTGAGE END AS HELD, i.ACQ_M
+  FROM GEN_HH h JOIN prod p LEFT JOIN GEN_INTENT i ON i.N = h.N AND i.PRODUCT = p.PRODUCT)
+SELECT N, PRODUCT, PI, 1 AS MEMBER_NO, IFF(HELD = 1, 0, ACQ_M) AS OPEN_M FROM held WHERE HELD = 1 OR ACQ_M IS NOT NULL
+UNION ALL
+SELECT N, 'CHECKING', 0, 2, 0 FROM GEN_HH WHERE MEMBERS >= 2 AND (N = 1208 OR C360_U(N, 22) < 0.5);
+
+CREATE OR REPLACE TABLE ACCOUNTS AS
+SELECT 'A' || LPAD(a.N * 100 + a.PI * 10 + a.MEMBER_NO, 8, '0') AS ACCOUNT_ID,
+  'C' || LPAD(a.N * 10 + IFF(a.PRODUCT IN ('SAVINGS', 'CD') AND h.MEMBERS >= 2 AND C360_U(a.N, 23) < 0.5 AND a.N <> 1208, 2, a.MEMBER_NO), 6, '0') AS CUSTOMER_ID,
+  'H' || LPAD(a.N, 5, '0') AS HOUSEHOLD_ID, a.PRODUCT,
+  IFF(a.OPEN_M = 0, DATEADD(MONTH, -12 * LEAST(h.TENURE_YEARS, 1 + FLOOR(C360_U(a.N, 24 + a.PI) * h.TENURE_YEARS)), '2025-12-01'::DATE),
+      DATEADD(MONTH, a.OPEN_M - 1, '2025-12-01'::DATE)) AS OPEN_DATE,
+  IFF(h.CHURN_M IS NOT NULL AND a.PRODUCT IN ('CHECKING', 'SAVINGS', 'CD', 'CARD'), DATEADD(MONTH, h.CHURN_M - 1, '2025-12-15'::DATE), NULL) AS CLOSE_DATE,
+  CASE a.PRODUCT WHEN 'SAVINGS' THEN 0.0350 WHEN 'CD' THEN 0.0410 WHEN 'CARD' THEN 0.2190 WHEN 'MORTGAGE' THEN 0.0615 WHEN 'AUTO' THEN 0.0679 ELSE 0.0005 END AS RATE
+FROM GEN_ACCT a JOIN GEN_HH h ON h.N = a.N;
+
+-- Month-end balances. Deposits fall 30% a month from three months before a household leaves, and 22% a
+-- month from September 2026 for the households at risk now (story 1 is one of them).
+CREATE OR REPLACE TABLE BALANCES_MONTHLY AS
+WITH a AS (
+  SELECT ac.*, TO_NUMBER(SUBSTR(ac.HOUSEHOLD_ID, 2)) AS N, h.SEG_I, h.WEALTH, h.CHURN_M, h.RISK_NOW,
+         CASE ac.PRODUCT WHEN 'CHECKING' THEN 0 WHEN 'CD' THEN 1 WHEN 'SAVINGS' THEN 2 WHEN 'CARD' THEN 3 WHEN 'AUTO' THEN 4 ELSE 5 END AS PI,
+         RIGHT(ac.ACCOUNT_ID, 1)::NUMBER AS MEMBER_NO,
+         si.INTENT_M AS SAV_INTENT_M
+  FROM ACCOUNTS ac JOIN GEN_HH h ON h.N = TO_NUMBER(SUBSTR(ac.HOUSEHOLD_ID, 2))
+  LEFT JOIN GEN_INTENT si ON si.N = h.N AND si.PRODUCT = 'SAVINGS'),
+b AS (
+  SELECT a.*, mo.M, mo.MONTH_START,
+    CASE
+      WHEN a.N = 1208 AND a.PRODUCT = 'CHECKING' AND a.MEMBER_NO = 2 THEN 900
+      WHEN a.N = 1208 AND a.PRODUCT = 'CHECKING' THEN 14000
+      WHEN a.N = 1208 AND a.PRODUCT = 'SAVINGS' THEN 118000
+      WHEN a.N = 1208 AND a.PRODUCT = 'CD' THEN 80000
+      WHEN a.N = 1208 AND a.PRODUCT = 'MORTGAGE' THEN 422000
+      WHEN a.N = 1208 AND a.PRODUCT = 'CARD' THEN 4200
+      WHEN a.N = 417 AND a.PRODUCT = 'CHECKING' THEN 21000
+      WHEN a.N = 417 AND a.PRODUCT = 'SAVINGS' THEN 96000
+      WHEN a.MEMBER_NO = 2 THEN 1200 * a.WEALTH
+      ELSE a.WEALTH * CASE a.PRODUCT
+        WHEN 'CHECKING' THEN GET(ARRAY_CONSTRUCT(3200, 9000, 24000, 17000), a.SEG_I::INT)
+        WHEN 'SAVINGS' THEN GET(ARRAY_CONSTRUCT(4500, 28000, 85000, 38000), a.SEG_I::INT)
+        WHEN 'CD' THEN GET(ARRAY_CONSTRUCT(12000, 38000, 110000, 55000), a.SEG_I::INT)
+        WHEN 'CARD' THEN GET(ARRAY_CONSTRUCT(1600, 2600, 3800, 4400), a.SEG_I::INT)
+        WHEN 'MORTGAGE' THEN GET(ARRAY_CONSTRUCT(160000, 260000, 420000, 310000), a.SEG_I::INT)
+        ELSE 21000 END END AS BASE_BAL
+  FROM a JOIN MONTHS mo ON mo.MONTH_START >= DATE_TRUNC(MONTH, a.OPEN_DATE)
+   AND (a.CLOSE_DATE IS NULL OR mo.MONTH_START < DATE_TRUNC(MONTH, a.CLOSE_DATE)))
+SELECT ACCOUNT_ID, CUSTOMER_ID, HOUSEHOLD_ID, PRODUCT, LAST_DAY(MONTH_START) AS MONTH_END,
+  ROUND(BASE_BAL
+    * CASE WHEN PRODUCT IN ('MORTGAGE', 'AUTO') THEN 1 - IFF(PRODUCT = 'AUTO', 0.018, 0.004) * M
+           ELSE 1 + 0.12 * (C360_U(N * 100 + M, 70 + PI) - 0.5) END
+    * CASE WHEN PRODUCT IN ('CHECKING', 'SAVINGS', 'CD') AND CHURN_M IS NOT NULL AND M >= CHURN_M - 3 THEN POWER(0.7, M - CHURN_M + 4)
+           WHEN PRODUCT IN ('CHECKING', 'SAVINGS', 'CD') AND RISK_NOW = 1 AND M >= 10 THEN POWER(0.78, M - 9)
+           ELSE 1 END
+    * IFF(PRODUCT = 'CHECKING' AND MEMBER_NO = 1 AND M BETWEEN SAV_INTENT_M - 1 AND SAV_INTENT_M, 2.2, 1)
+  , 2) AS BALANCE
+FROM b;
+
+-- Categorized transactions on each household's primary checking and card accounts.
+-- Signals: outside-brokerage card spend for leaving households, a new payroll source and
+-- home-purchase spend before a mortgage, dealership deposits before an auto loan, and
+-- large debit travel spend before a card.
+CREATE OR REPLACE TABLE TRANSACTIONS AS
+WITH hm AS (
+  SELECT h.*, mo.M, mo.MONTH_START, ck.ACCOUNT_ID AS CK_ACCT, ck.CUSTOMER_ID AS CK_CUST, cd.ACCOUNT_ID AS CARD_ACCT,
+    im.INTENT_M AS MORT_I, ia.INTENT_M AS AUTO_I, ic.INTENT_M AS CARD_I
+  FROM GEN_HH h JOIN MONTHS mo
+  JOIN ACCOUNTS ck ON ck.HOUSEHOLD_ID = 'H' || LPAD(h.N, 5, '0') AND ck.PRODUCT = 'CHECKING' AND RIGHT(ck.ACCOUNT_ID, 1) = '1'
+   AND mo.MONTH_START >= DATE_TRUNC(MONTH, ck.OPEN_DATE) AND (ck.CLOSE_DATE IS NULL OR mo.MONTH_START < DATE_TRUNC(MONTH, ck.CLOSE_DATE))
+  LEFT JOIN ACCOUNTS cd ON cd.HOUSEHOLD_ID = ck.HOUSEHOLD_ID AND cd.PRODUCT = 'CARD' AND mo.MONTH_START >= DATE_TRUNC(MONTH, cd.OPEN_DATE)
+   AND (cd.CLOSE_DATE IS NULL OR mo.MONTH_START < DATE_TRUNC(MONTH, cd.CLOSE_DATE))
+  LEFT JOIN GEN_INTENT im ON im.N = h.N AND im.PRODUCT = 'MORTGAGE'
+  LEFT JOIN GEN_INTENT ia ON ia.N = h.N AND ia.PRODUCT = 'AUTO'
+  LEFT JOIN GEN_INTENT ic ON ic.N = h.N AND ic.PRODUCT = 'CARD'),
+tpl AS (
+  SELECT COLUMN1 AS T, COLUMN2 AS CATEGORY, COLUMN3 AS MERCHANT, COLUMN4 AS BASE_AMT, COLUMN5 AS ON_CARD, COLUMN6 AS DAY FROM VALUES
+    (1, 'Payroll deposit', 'Payroll ACH · employer 1', 2600, FALSE, 1), (2, 'Payroll deposit', 'Payroll ACH · employer 1', 2600, FALSE, 15),
+    (3, 'Payroll deposit', 'Payroll ACH · employer 2', 3400, FALSE, 1), (4, 'Payroll deposit', 'Payroll ACH · employer 2', 3400, FALSE, 15),
+    (5, 'Groceries', 'Grocery stores', -410, TRUE, 6), (6, 'Dining', 'Restaurants', -180, TRUE, 12), (7, 'Utilities', 'Utility bill pay', -240, FALSE, 20),
+    (8, 'Fuel and transit', 'Fuel stations', -130, TRUE, 9), (9, 'Shopping', 'Online retail', -260, TRUE, 18), (10, 'Rent or mortgage', 'Housing payment', -1700, FALSE, 3),
+    (11, 'Investments · outside brokerage', 'Outside brokerage (card)', -2400, TRUE, 22),
+    (12, 'Home purchase', 'Home inspection service', -650, FALSE, 8), (13, 'Home purchase', 'Title and escrow deposit', -3500, FALSE, 19),
+    (14, 'Home purchase', 'Moving services', -1200, FALSE, 27), (15, 'Auto', 'Auto dealership deposit', -1000, FALSE, 14),
+    (16, 'Travel', 'Airlines and hotels', -1900, FALSE, 11))
+SELECT hm.*, tpl.*
+FROM hm JOIN tpl
+WHERE CASE tpl.T
+  WHEN 1 THEN NOT (hm.N = 3150 AND hm.M >= 11) WHEN 2 THEN NOT (hm.N = 3150 AND hm.M >= 11)
+  WHEN 3 THEN hm.N = 3150 AND hm.M >= 11 OR (hm.MORT_I IS NOT NULL AND hm.M >= hm.MORT_I - 1 AND C360_U(hm.N, 60) < 0.6)
+  WHEN 4 THEN hm.N = 3150 AND hm.M >= 11 OR (hm.MORT_I IS NOT NULL AND hm.M >= hm.MORT_I - 1 AND C360_U(hm.N, 60) < 0.6)
+  WHEN 10 THEN TRUE
+  WHEN 11 THEN hm.CARD_ACCT IS NOT NULL AND hm.BROKER = 1 AND (
+         (hm.CHURN_M IS NOT NULL AND hm.M BETWEEN hm.CHURN_M - 3 AND hm.CHURN_M - 1)
+      OR (hm.RISK_NOW = 1 AND hm.M >= 10) OR (hm.CHURN_M IS NULL AND hm.RISK_NOW = 0 AND C360_U(hm.N * 100 + hm.M, 61) < 0.01))
+  WHEN 12 THEN hm.MORT_I IS NOT NULL AND hm.M = hm.MORT_I - 1
+  WHEN 13 THEN hm.MORT_I IS NOT NULL AND hm.M = hm.MORT_I
+  WHEN 14 THEN hm.MORT_I IS NOT NULL AND hm.M = hm.MORT_I
+  WHEN 15 THEN hm.AUTO_I IS NOT NULL AND hm.M = hm.AUTO_I
+  WHEN 16 THEN (hm.CARD_I IS NOT NULL AND hm.M BETWEEN hm.CARD_I - 1 AND hm.CARD_I) OR C360_U(hm.N * 100 + hm.M, 62) < 0.04
+  ELSE NOT tpl.ON_CARD OR hm.CARD_ACCT IS NULL OR C360_U(hm.N * 100 + hm.M, 63 + tpl.T) < 0.5 END
+  AND NOT (tpl.T = 10 AND hm.H_MORTGAGE = 1);
+
+CREATE OR REPLACE TABLE TRANSACTIONS AS
+SELECT 'T' || LPAD(ROW_NUMBER() OVER (ORDER BY N, M, T), 8, '0') AS TRANSACTION_ID,
+  IFF(ON_CARD AND CARD_ACCT IS NOT NULL, CARD_ACCT, CK_ACCT) AS ACCOUNT_ID, CK_CUST AS CUSTOMER_ID, 'H' || LPAD(N, 5, '0') AS HOUSEHOLD_ID,
+  DATEADD(DAY, DAY - 1, MONTH_START) AS TXN_DATE, CATEGORY, MERCHANT,
+  ROUND(BASE_AMT * WEALTH * (0.8 + 0.4 * C360_U(N * 100 + M, 80 + T)) * IFF(T IN (11, 13) AND N = 417, 2.6, 1)
+        * IFF(T <= 4, CASE SEG_I WHEN 0 THEN 0.8 WHEN 1 THEN 1.3 WHEN 2 THEN 2.2 ELSE 1.8 END, 1), 2) AS AMOUNT
+FROM TRANSACTIONS;
+
+-- Digital sessions: app and web visits with the page that matters for intent.
+CREATE OR REPLACE TABLE DIGITAL_SESSIONS AS
+WITH c AS (
+  SELECT h.N, h.AGE, h.CHURN_M, h.RISK_NOW, mo.M, mo.MONTH_START, cu.CUSTOMER_ID,
+    ic.INTENT_M AS CD_I, im.INTENT_M AS MORT_I, ia.INTENT_M AS AUTO_I
+  FROM GEN_HH h JOIN MONTHS mo
+  JOIN CUSTOMERS cu ON cu.HOUSEHOLD_ID = 'H' || LPAD(h.N, 5, '0') AND cu.IS_PRIMARY
+  LEFT JOIN GEN_INTENT ic ON ic.N = h.N AND ic.PRODUCT = 'CD'
+  LEFT JOIN GEN_INTENT im ON im.N = h.N AND im.PRODUCT = 'MORTGAGE'
+  LEFT JOIN GEN_INTENT ia ON ia.N = h.N AND ia.PRODUCT = 'AUTO'
+  WHERE h.CHURN_M IS NULL OR mo.M < h.CHURN_M),
+s AS (SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) AS SLOT FROM TABLE(GENERATOR(ROWCOUNT => 9))),
+x AS (
+  SELECT c.*, s.SLOT,
+    GREATEST(0, FLOOR((IFF(c.AGE < 40, 6, IFF(c.AGE < 60, 4, 2))) * C360_U(c.N * 100 + c.M, 90) * 1.4)
+       - IFF((c.CHURN_M IS NOT NULL AND c.M >= c.CHURN_M - 3) OR (c.RISK_NOW = 1 AND c.M >= 10), 2, 0)) AS N_SESS
+  FROM c JOIN s)
+SELECT 'S' || LPAD(ROW_NUMBER() OVER (ORDER BY N, M, SLOT), 8, '0') AS SESSION_ID, CUSTOMER_ID, 'H' || LPAD(N, 5, '0') AS HOUSEHOLD_ID,
+  DATEADD(DAY, FLOOR(C360_U(N * 1000 + M * 10 + SLOT, 91) * 27), MONTH_START) AS SESSION_DATE,
+  IFF(C360_U(N * 1000 + M * 10 + SLOT, 92) < 0.7, 'Mobile app', 'Web') AS CHANNEL,
+  CASE
+    WHEN SLOT >= 7 AND CD_I IS NOT NULL AND M BETWEEN CD_I - 1 AND CD_I THEN 'CD rates'
+    WHEN SLOT >= 7 AND MORT_I IS NOT NULL AND M BETWEEN MORT_I - 1 AND MORT_I THEN 'Mortgage rates'
+    WHEN SLOT >= 7 AND AUTO_I IS NOT NULL AND M = AUTO_I THEN 'Auto loans'
+    WHEN SLOT >= 7 THEN NULL
+    ELSE GET(ARRAY_CONSTRUCT('Account summary', 'Account summary', 'Transfers', 'Bill pay', 'Card activity', 'Statements', 'Savings goals', 'CD rates'),
+             FLOOR(C360_U(N * 1000 + M * 10 + SLOT, 93) * 8)::INT)::STRING END AS PAGE,
+  1 + FLOOR(C360_U(N * 1000 + M * 10 + SLOT, 94) * 12) AS MINUTES
+FROM x
+WHERE (SLOT <= N_SESS AND SLOT <= 6) OR (SLOT >= 7 AND (
+        (CD_I IS NOT NULL AND M BETWEEN CD_I - 1 AND CD_I) OR (MORT_I IS NOT NULL AND M BETWEEN MORT_I - 1 AND MORT_I) OR (AUTO_I IS NOT NULL AND M = AUTO_I)));
+DELETE FROM DIGITAL_SESSIONS WHERE PAGE IS NULL;
+
+-- Offer catalog. Eligibility rules are columns so the queue can apply them in SQL.
+CREATE OR REPLACE TABLE OFFERS (
+  OFFER_ID STRING, OFFER_NAME STRING, PRODUCT STRING, ANNUAL_VALUE NUMBER(10, 0), DEFAULT_CHANNEL STRING,
+  MIN_DEPOSITS NUMBER(12, 0), ELIGIBLE_SEGMENTS ARRAY, EXCLUDE_IF_HOLDING STRING, MAX_UNANSWERED_TOUCHES NUMBER, ELIGIBILITY_TEXT STRING);
+INSERT INTO OFFERS
+SELECT 'O-CD13', '13-month CD special', 'CD', 420, 'Banker call', 10000, ARRAY_CONSTRUCT('Mass affluent', 'Affluent', 'Small business owner', 'Mass market'), 'CD', 3,
+  'Deposits of $10,000 or more; no CD today' UNION ALL
+SELECT 'O-HYS', 'High-yield savings', 'SAVINGS', 260, 'Email', 2000, ARRAY_CONSTRUCT('Mass market', 'Mass affluent', 'Affluent', 'Small business owner'), 'SAVINGS', 3,
+  'Checking balance of $2,000 or more; no savings account today' UNION ALL
+SELECT 'O-CARD', 'Premium rewards card', 'CARD', 310, 'Email', 1000, ARRAY_CONSTRUCT('Mass market', 'Mass affluent', 'Affluent', 'Small business owner'), 'CARD', 3,
+  'No credit card today; deposits of $1,000 or more' UNION ALL
+SELECT 'O-MORT', 'Mortgage pre-approval', 'MORTGAGE', 2400, 'Banker call', 5000, ARRAY_CONSTRUCT('Mass market', 'Mass affluent', 'Affluent', 'Small business owner'), 'MORTGAGE', 3,
+  'No mortgage today; deposits of $5,000 or more' UNION ALL
+SELECT 'O-AUTO', 'Auto loan pre-approval', 'AUTO', 650, 'App message', 1000, ARRAY_CONSTRUCT('Mass market', 'Mass affluent', 'Affluent', 'Small business owner'), 'AUTO', 3,
+  'No auto loan today; deposits of $1,000 or more' UNION ALL
+SELECT 'O-RETAIN', 'Relationship review with a banker', 'RETENTION', NULL, 'Banker call', 25000, ARRAY_CONSTRUCT('Mass affluent', 'Affluent', 'Small business owner'), NULL, 3,
+  'Deposits of $25,000 or more; value is the household''s annual profit at risk';
+
+-- Campaign touches over the year. Planted: "Mass market · under 35" households without a card get the
+-- premium card email six times and never respond (story 3). No campaign targets mortgages (story 4).
+CREATE OR REPLACE TABLE CAMPAIGN_TOUCHES AS
+WITH camp AS (
+  SELECT COLUMN1 AS CAMPAIGN_ID, COLUMN2 AS CAMPAIGN_NAME, COLUMN3 AS OFFER_ID, COLUMN4 AS PRODUCT, COLUMN5 AS CHANNEL, COLUMN6 AS M FROM VALUES
+    ('CMP-CARD-EM', 'Premium card · email series', 'O-CARD', 'CARD', 'Email', 3), ('CMP-CARD-EM', 'Premium card · email series', 'O-CARD', 'CARD', 'Email', 4),
+    ('CMP-CARD-EM', 'Premium card · email series', 'O-CARD', 'CARD', 'Email', 5), ('CMP-CARD-EM', 'Premium card · email series', 'O-CARD', 'CARD', 'Email', 7),
+    ('CMP-CARD-EM', 'Premium card · email series', 'O-CARD', 'CARD', 'Email', 9), ('CMP-CARD-EM', 'Premium card · email series', 'O-CARD', 'CARD', 'Email', 11),
+    ('CMP-CD-Q2', 'CD special · spring', 'O-CD13', 'CD', 'App banner', 5), ('CMP-CD-Q3', 'CD special · fall', 'O-CD13', 'CD', 'Email', 9),
+    ('CMP-SAV', 'High-yield savings', 'O-HYS', 'SAVINGS', 'Email', 2), ('CMP-SAV', 'High-yield savings', 'O-HYS', 'SAVINGS', 'Email', 8),
+    ('CMP-AUTO', 'Auto loan pre-approval', 'O-AUTO', 'AUTO', 'Direct mail', 6)),
+hh AS (
+  SELECT g.*, h.MARKETING_SEGMENT, ic.ACQ_M AS CARD_ACQ, icd.ACQ_M AS CD_ACQ, isv.ACQ_M AS SAV_ACQ, iau.ACQ_M AS AUTO_ACQ
+  FROM GEN_HH g JOIN HOUSEHOLDS h ON h.HOUSEHOLD_ID = 'H' || LPAD(g.N, 5, '0')
+  LEFT JOIN GEN_INTENT ic ON ic.N = g.N AND ic.PRODUCT = 'CARD' LEFT JOIN GEN_INTENT icd ON icd.N = g.N AND icd.PRODUCT = 'CD'
+  LEFT JOIN GEN_INTENT isv ON isv.N = g.N AND isv.PRODUCT = 'SAVINGS' LEFT JOIN GEN_INTENT iau ON iau.N = g.N AND iau.PRODUCT = 'AUTO'),
+t AS (
+  SELECT camp.*, hh.N, hh.MARKETING_SEGMENT,
+    CASE camp.PRODUCT WHEN 'CARD' THEN hh.CARD_ACQ WHEN 'CD' THEN hh.CD_ACQ WHEN 'SAVINGS' THEN hh.SAV_ACQ ELSE hh.AUTO_ACQ END AS ACQ_M
+  FROM camp JOIN hh
+  WHERE (hh.CHURN_M IS NULL OR camp.M < hh.CHURN_M) AND CASE camp.CAMPAIGN_ID
+    WHEN 'CMP-CARD-EM' THEN hh.H_CARD = 0 AND (hh.MARKETING_SEGMENT = 'Mass market · under 35'
+                              OR (hh.MARKETING_SEGMENT = 'Mass affluent · 35 to 54' AND camp.M IN (4, 9)))
+    WHEN 'CMP-CD-Q2' THEN hh.H_CD = 0 AND hh.H_SAVINGS = 1 AND hh.SEG_I >= 1 AND C360_U(hh.N, 100) < 0.6
+    WHEN 'CMP-CD-Q3' THEN hh.H_CD = 0 AND hh.H_SAVINGS = 1 AND hh.SEG_I >= 1 AND C360_U(hh.N, 101) < 0.6
+    WHEN 'CMP-SAV' THEN hh.H_SAVINGS = 0 AND C360_U(hh.N, 102) < 0.7
+    ELSE hh.H_AUTO = 0 AND hh.AGE BETWEEN 30 AND 60 AND C360_U(hh.N, 103) < 0.35 END)
+SELECT 'K' || LPAD(ROW_NUMBER() OVER (ORDER BY N, M, CAMPAIGN_ID), 7, '0') AS TOUCH_ID, 'H' || LPAD(N, 5, '0') AS HOUSEHOLD_ID,
+  CAMPAIGN_ID, CAMPAIGN_NAME, OFFER_ID, CHANNEL, DATEADD(DAY, 4, DATEADD(MONTH, M - 1, '2025-12-01'::DATE)) AS SENT_DATE,
+  CASE
+    WHEN MARKETING_SEGMENT = 'Mass market · under 35' AND OFFER_ID = 'O-CARD' THEN IFF(C360_U(N * 100 + M, 110) < 0.18, 'Opened', 'No response')
+    WHEN ACQ_M IS NOT NULL AND ACQ_M BETWEEN M AND M + 1 THEN 'Accepted'
+    WHEN C360_U(N * 100 + M, 112) < 0.10 THEN 'Clicked'
+    WHEN C360_U(N * 100 + M, 113) < 0.35 THEN 'Opened'
+    ELSE 'No response' END AS RESPONSE
+FROM t;
+
+-- Service interactions: short banker and contact-center notes. GENERATOR_INTENT is the template the
+-- generator used; it is kept only to measure AI_CLASSIFY agreement and is never shown to the model.
+CREATE OR REPLACE TABLE SERVICE_INTERACTIONS AS
+WITH tpl AS (
+  SELECT COLUMN1 AS INTENT, COLUMN2 AS V, COLUMN3 AS NOTE FROM VALUES
+    ('Moving money to another institution', 0, 'Customer asked for the wire cutoff time and how to move a large balance to an account at another firm.'),
+    ('Moving money to another institution', 1, 'Called to ask about closing the savings account and transferring the funds out. Said the rate elsewhere is better.'),
+    ('Moving money to another institution', 2, 'Asked how long an outgoing ACH transfer to an outside brokerage takes and whether there is a fee.'),
+    ('Rate or CD inquiry', 0, 'Asked what our current CD rates are and whether a 13-month term is available.'),
+    ('Rate or CD inquiry', 1, 'Wanted to compare savings and CD rates before a CD at another bank matures.'),
+    ('Rate or CD inquiry', 2, 'Chat: is there a promotional rate for new money in a certificate of deposit?'),
+    ('Home purchase or mortgage question', 0, 'Mentioned they just started a new job and are house hunting; asked how pre-approval works.'),
+    ('Home purchase or mortgage question', 1, 'Asked for a letter showing account balances for a home purchase offer.'),
+    ('Home purchase or mortgage question', 2, 'Asked whether we can wire the earnest money deposit to a title company this week.'),
+    ('Fee complaint', 0, 'Upset about a monthly maintenance fee after the balance dipped below the minimum. Fee refunded once.'),
+    ('Fee complaint', 1, 'Complained about an overdraft fee on a card purchase that posted late.'),
+    ('Fee complaint', 2, 'Asked why a foreign transaction fee was charged on an online order.'),
+    ('Card servicing', 0, 'Reported the debit card lost; card blocked and a replacement ordered.'),
+    ('Card servicing', 1, 'Disputed a duplicate card charge at a restaurant; provisional credit issued.'),
+    ('Card servicing', 2, 'Asked to raise the daily card spending limit for a trip.'),
+    ('Digital banking access', 0, 'Locked out of the mobile app after a phone change; reset sign-in and two-step verification.'),
+    ('Digital banking access', 1, 'Could not see the new savings account in online banking; linked it to the profile.'),
+    ('Digital banking access', 2, 'Asked how to turn on account alerts in the app.'),
+    ('General servicing', 0, 'Updated mailing address after a move within the same city.'),
+    ('General servicing', 1, 'Ordered checks and asked about mobile deposit limits.'),
+    ('General servicing', 2, 'Visited the branch to deposit cash and asked for a printed statement.')),
+picks AS (
+  -- Signal notes: leaving and at-risk households ask about moving money; mortgage intent asks about
+  -- home purchase; CD intent asks about rates. Everyone else gets 0 to 2 routine notes.
+  SELECT h.N, 'Moving money to another institution' AS INTENT, IFF(h.CHURN_M IS NOT NULL, h.CHURN_M - 2, 11) AS M, 1 AS K
+  FROM GEN_HH h WHERE (h.CHURN_M IS NOT NULL OR h.RISK_NOW = 1) AND C360_U(h.N, 120) < 0.6 AND h.N NOT IN (417)
+  UNION ALL SELECT i.N, 'Home purchase or mortgage question', i.INTENT_M, 2 FROM GEN_INTENT i WHERE i.PRODUCT = 'MORTGAGE' AND C360_U(i.N, 121) < 0.5 AND i.N <> 3150
+  UNION ALL SELECT i.N, 'Rate or CD inquiry', i.INTENT_M, 3 FROM GEN_INTENT i WHERE i.PRODUCT = 'CD' AND C360_U(i.N, 122) < 0.5
+  UNION ALL SELECT h.N, GET(ARRAY_CONSTRUCT('Fee complaint', 'Card servicing', 'Digital banking access', 'General servicing', 'General servicing'),
+                            FLOOR(C360_U(h.N * 10 + r.K, 123) * 5)::INT)::STRING, 1 + FLOOR(C360_U(h.N * 10 + r.K, 124) * 12), 3 + r.K
+  FROM GEN_HH h JOIN (SELECT 1 AS K UNION ALL SELECT 2) r WHERE C360_U(h.N * 10 + r.K, 125) < 0.3 AND h.N NOT IN (417, 1208, 3150)
+    AND (h.CHURN_M IS NULL OR 1 + FLOOR(C360_U(h.N * 10 + r.K, 124) * 12) < h.CHURN_M))
+SELECT 'I' || LPAD(ROW_NUMBER() OVER (ORDER BY p.N, p.M, p.K), 6, '0') AS INTERACTION_ID,
+  'C' || LPAD(p.N * 10 + 1, 6, '0') AS CUSTOMER_ID, 'H' || LPAD(p.N, 5, '0') AS HOUSEHOLD_ID,
+  DATEADD(DAY, FLOOR(C360_U(p.N * 100 + p.K, 126) * 26), DATEADD(MONTH, p.M - 1, '2025-12-01'::DATE)) AS INTERACTION_DATE,
+  GET(ARRAY_CONSTRUCT('Branch', 'Phone', 'Chat'), FLOOR(C360_U(p.N * 100 + p.K, 127) * 3)::INT)::STRING AS CHANNEL,
+  t.NOTE::VARCHAR AS NOTE, p.INTENT::VARCHAR AS GENERATOR_INTENT
+FROM picks p JOIN tpl t ON t.INTENT = p.INTENT AND t.V = FLOOR(C360_U(p.N * 100 + p.K, 128) * 3)
+WHERE p.M BETWEEN 1 AND 12;
+
+-- Planted notes for the four stories.
+INSERT INTO SERVICE_INTERACTIONS
+SELECT * FROM VALUES
+  ('I900001', 'C004171', 'H00417', '2026-09-24'::DATE, 'Phone', 'Daniel asked for the wire cutoff time to move about $50,000 to his account at an outside brokerage. Said our savings rate is not competitive and he is consolidating investments there.', 'Moving money to another institution'),
+  ('I900002', 'C004172', 'H00417', '2026-11-06'::DATE, 'Branch', 'Renee asked whether closing the joint savings account would affect the checking account fee waiver.', 'Moving money to another institution'),
+  ('I900003', 'C012082', 'H01208', '2026-06-11'::DATE, 'Branch', 'Priya deposited cash and asked for a printed statement; prefers the branch to the app.', 'General servicing'),
+  ('I900004', 'C012082', 'H01208', '2026-08-19'::DATE, 'Branch', 'Priya visited to order checks and asked about mobile deposit limits.', 'General servicing'),
+  ('I900005', 'C012082', 'H01208', '2026-10-27'::DATE, 'Phone', 'Priya asked why a monthly maintenance fee was charged on her checking account; fee refunded once.', 'Fee complaint'),
+  ('I900006', 'C031501', 'H03150', '2026-11-18'::DATE, 'Chat', 'Chidi said he started a new job last month and they are house hunting; asked how long mortgage pre-approval takes.', 'Home purchase or mortgage question');
+
+-- --------------------------------------------------------------------------
+-- 3. AI_CLASSIFY: intent of every service note (one call per note, about 2,000 notes)
+-- --------------------------------------------------------------------------
+CREATE OR REPLACE TABLE SERVICE_NOTES_AI AS
+SELECT INTERACTION_ID, HOUSEHOLD_ID, CUSTOMER_ID, INTERACTION_DATE, CHANNEL, NOTE,
+  AI_CLASSIFY(NOTE, ['Moving money to another institution', 'Rate or CD inquiry', 'Home purchase or mortgage question', 'Fee complaint',
+                     'Card servicing', 'Digital banking access', 'General servicing'],
+              {'task_description': 'Classify the main intent of a bank service note written by a banker or contact-center agent.'}):labels[0]::STRING AS AI_INTENT
+FROM SERVICE_INTERACTIONS;
+
+DROP TABLE IF EXISTS GEN_HH;
+DROP TABLE IF EXISTS GEN_INTENT;
+DROP TABLE IF EXISTS GEN_ACCT;
