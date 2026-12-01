@@ -173,8 +173,10 @@ SELECT 'C' || LPAD(m.N * 10 + m.MEMBER, 6, '0') AS CUSTOMER_ID, 'H' || LPAD(m.N,
   IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE + IFF(m.MEMBER = 2, -3 + FLOOR(C360_U(m.N, 19) * 6), -m.AGE + 18 + FLOOR(C360_U(m.N, 20) * 6)))) AS AGE,
   DATEADD(DAY, -FLOOR(C360_U(m.N * 10 + m.MEMBER, 21) * 360),
           DATEADD(YEAR, -IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE - 3)), '2026-11-30'::DATE)) AS DATE_OF_BIRTH,
-  LOWER(LEFT(FIRST_NAME, 1) || '.' || hh.FAMILY_NAME) || m.N || '@example.com' AS EMAIL,
-  '(' || (201 + MOD(m.N, 700)) || ') 555-01' || LPAD(MOD(m.N * 7 + m.MEMBER, 100), 2, '0') AS PHONE  -- 555-0100..0199 is reserved for fiction
+  -- Email and phone are random, not derived from the name or household ID, so a role that sees those
+  -- fields can't rebuild what masking hides. 555-0100..0199 is reserved for fiction.
+  'client.' || LOWER(LEFT(REPLACE(UUID_STRING(), '-', ''), 10)) || '@example.com' AS EMAIL,
+  '(' || UNIFORM(201, 900, RANDOM()) || ') 555-01' || LPAD(UNIFORM(0, 99, RANDOM()), 2, '0') AS PHONE
 FROM mem m JOIN HOUSEHOLDS hh ON hh.HOUSEHOLD_ID = 'H' || LPAD(m.N, 5, '0');
 
 -- One account per product per household; savings and CD belong to the second member in half of the
@@ -440,7 +442,7 @@ SELECT * FROM VALUES
   ('I900006', 'C031501', 'H03150', '2026-11-18'::DATE, 'Chat', 'Customer said they started a new job last month and are house hunting; asked how long mortgage pre-approval takes.', 'Home purchase or mortgage question');
 
 -- --------------------------------------------------------------------------
--- 3. AI_CLASSIFY: intent of every service note (one call per note, about 2,000 notes)
+-- 3. AI_CLASSIFY: intent of every service note (one call per note, 2,713 notes)
 -- --------------------------------------------------------------------------
 CREATE OR REPLACE TABLE SERVICE_NOTES_AI AS
 SELECT INTERACTION_ID, HOUSEHOLD_ID, CUSTOMER_ID, INTERACTION_DATE, CHANNEL, NOTE,
@@ -496,7 +498,10 @@ WITH bal AS (
     COUNT(DISTINCT PRODUCT) AS PRODUCTS,
     MAX(IFF(PRODUCT = 'SAVINGS', 1, 0)) AS HAS_SAVINGS, MAX(IFF(PRODUCT = 'CD', 1, 0)) AS HAS_CD,
     MAX(IFF(PRODUCT = 'CARD', 1, 0)) AS HAS_CARD, MAX(IFF(PRODUCT = 'MORTGAGE', 1, 0)) AS HAS_MORTGAGE,
-    MAX(IFF(PRODUCT = 'AUTO', 1, 0)) AS HAS_AUTO
+    MAX(IFF(PRODUCT = 'AUTO', 1, 0)) AS HAS_AUTO,
+    SUM(IFF(PRODUCT = 'CHECKING', BALANCE, 0)) AS CHECKING_BALANCE, SUM(IFF(PRODUCT = 'SAVINGS', BALANCE, 0)) AS SAVINGS_BALANCE,
+    SUM(IFF(PRODUCT = 'CD', BALANCE, 0)) AS CD_BALANCE, SUM(IFF(PRODUCT = 'MORTGAGE', BALANCE, 0)) AS MORTGAGE_BALANCE,
+    SUM(IFF(PRODUCT = 'AUTO', BALANCE, 0)) AS AUTO_BALANCE
   FROM CUSTOMER_360_NBA.RAW.BALANCES_MONTHLY GROUP BY ALL),
 txn AS (
   SELECT HOUSEHOLD_ID, LAST_DAY(TXN_DATE) AS MONTH_END,
@@ -827,10 +832,24 @@ FROM CUSTOMER_360_NBA.RAW.CAMPAIGN_TOUCHES t
 JOIN CUSTOMER_360_NBA.RAW.OFFERS o ON o.OFFER_ID = t.OFFER_ID
 JOIN CUSTOMER_360_NBA.RAW.HOUSEHOLDS h ON h.HOUSEHOLD_ID = t.HOUSEHOLD_ID;
 
--- Portfolio balance trend by product and month.
+-- Each household's monthly balance by product, and the portfolio trend, both read from the
+-- HOUSEHOLD_MONTHLY Dynamic Table (products a household doesn't hold that month are left out).
+CREATE OR REPLACE VIEW V_BALANCE_HISTORY AS
+SELECT * FROM (
+  SELECT m.HOUSEHOLD_ID, m.MONTH_END, p.VALUE[0]::STRING AS PRODUCT, p.VALUE[1]::FLOAT AS BALANCE
+  FROM CUSTOMER_360_NBA.FEATURES.HOUSEHOLD_MONTHLY m,
+    LATERAL FLATTEN(ARRAY_CONSTRUCT(ARRAY_CONSTRUCT('CHECKING', m.CHECKING_BALANCE), ARRAY_CONSTRUCT('SAVINGS', m.SAVINGS_BALANCE),
+      ARRAY_CONSTRUCT('CD', m.CD_BALANCE), ARRAY_CONSTRUCT('MORTGAGE', m.MORTGAGE_BALANCE), ARRAY_CONSTRUCT('AUTO', m.AUTO_BALANCE),
+      ARRAY_CONSTRUCT('CARD', m.CARD_BALANCE))) p)
+WHERE BALANCE <> 0;
+
 CREATE OR REPLACE VIEW V_BALANCE_TREND AS
 SELECT MONTH_END, PRODUCT, ROUND(SUM(BALANCE), 0) AS BALANCE, COUNT(DISTINCT HOUSEHOLD_ID) AS HOUSEHOLDS
-FROM CUSTOMER_360_NBA.RAW.BALANCES_MONTHLY GROUP BY ALL;
+FROM V_BALANCE_HISTORY GROUP BY ALL;
+
+-- Service notes with their stored AI_CLASSIFY intent; the app re-classifies a household's latest notes live.
+CREATE OR REPLACE VIEW V_SERVICE_NOTES AS
+SELECT INTERACTION_ID, HOUSEHOLD_ID, INTERACTION_DATE, CHANNEL, NOTE, AI_INTENT FROM CUSTOMER_360_NBA.RAW.SERVICE_NOTES_AI;
 
 -- Accounts with the latest balance, and each household's monthly balance by product.
 CREATE OR REPLACE VIEW V_ACCOUNTS AS
@@ -838,9 +857,6 @@ SELECT a.ACCOUNT_ID, a.CUSTOMER_ID, a.HOUSEHOLD_ID, a.PRODUCT, a.OPEN_DATE, a.CL
   (SELECT MAX_BY(b.BALANCE, b.MONTH_END) FROM CUSTOMER_360_NBA.RAW.BALANCES_MONTHLY b WHERE b.ACCOUNT_ID = a.ACCOUNT_ID) AS BALANCE
 FROM CUSTOMER_360_NBA.RAW.ACCOUNTS a;
 
-CREATE OR REPLACE VIEW V_BALANCE_HISTORY AS
-SELECT HOUSEHOLD_ID, MONTH_END, PRODUCT, ROUND(SUM(BALANCE), 0) AS BALANCE
-FROM CUSTOMER_360_NBA.RAW.BALANCES_MONTHLY GROUP BY ALL;
 
 -- Recent events per household: signal transactions, AI-classified service notes, campaign touches,
 -- and account openings and closings.

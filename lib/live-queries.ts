@@ -210,15 +210,31 @@ const MODEL_ARGS = `DEPOSITS, LOANS, CARD_BALANCE, PRODUCTS, HAS_SAVINGS, HAS_CD
   SEGMENT_CODE, DEPOSIT_CHANGE_3M, DEPOSIT_DECLINES_3M, OUTSIDE_BROKERAGE_3M, HOME_PURCHASE_3M, NEW_PAYROLL_3M, AUTO_SPEND_2M, TRAVEL_SPEND_2M,
   CD_RATE_VIEWS_2M, MORTGAGE_RATE_VIEWS_2M, AUTO_LOAN_VIEWS_2M, SESSIONS_3M, MOVING_MONEY_NOTES_3M, RATE_NOTES_3M, HOME_NOTES_3M, FEE_NOTES_6M, PROFIT_3M`;
 
-// Re-scores one household now by calling both registered models from SQL on its latest Feature Store row.
+const INTENTS = ['Moving money to another institution', 'Rate or CD inquiry', 'Home purchase or mortgage question', 'Fee complaint',
+  'Card servicing', 'Digital banking access', 'General servicing'];
+
+// Re-scores one household now: both registered models and the churn model's SHAP explanation run from
+// SQL on its latest Feature Store row, and AI_CLASSIFY re-reads its three latest service notes.
 export async function liveRescore(role: RoleId, id: string) {
-  const [r] = await query<Row>(role, `SELECT
+  const [[r], notes] = await Promise.all([
+    query<Row>(role, `SELECT
       CUSTOMER_360_NBA.ML.CHURN_MODEL!PREDICT_PROBA(${MODEL_ARGS}):output_feature_1::FLOAT AS CHURN,
-      CUSTOMER_360_NBA.ML.PROPENSITY_MODEL!PREDICT_PROBA(${MODEL_ARGS}) AS P
-    FROM V_LATEST_SIGNALS WHERE HOUSEHOLD_ID = ?`, [id]);
+      CUSTOMER_360_NBA.ML.PROPENSITY_MODEL!PREDICT_PROBA(${MODEL_ARGS}) AS P,
+      OBJECT_CONSTRUCT(v.*) AS F, OBJECT_CONSTRUCT(x.*) AS X
+    FROM V_LATEST_SIGNALS v, TABLE(CUSTOMER_360_NBA.ML.CHURN_MODEL!EXPLAIN(${MODEL_ARGS})) x WHERE v.HOUSEHOLD_ID = ?`, [id]),
+    query<Row>(role, `SELECT TO_CHAR(INTERACTION_DATE, 'YYYY-MM-DD') AS D, NOTE, AI_INTENT AS STORED,
+      AI_CLASSIFY(NOTE, PARSE_JSON(?), {'task_description': 'Classify the main intent of a bank service note written by a banker or contact-center agent.'}):labels[0]::STRING AS LIVE
+    FROM V_SERVICE_NOTES WHERE HOUSEHOLD_ID = ? ORDER BY INTERACTION_DATE DESC, INTERACTION_ID LIMIT 3`, [JSON.stringify(INTENTS), id]),
+  ]);
   if (!r) return null;
-  const p = (typeof r.P === 'string' ? JSON.parse(r.P) : r.P) as Record<string, number>;
+  const obj = (v: unknown) => (typeof v === 'string' ? JSON.parse(v) : v) as Record<string, number>;
+  const p = obj(r.P), x = obj(r.X), f = obj(r.F);
   const round = (v: number) => Math.round(v * 10000) / 10000;
+  const drivers: Driver[] = Object.entries(x)
+    .map(([k, v]) => ({ feature: k.replace(/_explanation$/i, '').toUpperCase(), contribution: Number(v) }))
+    .sort((a, b) => b.contribution - a.contribution).slice(0, 3).filter((d) => d.contribution > 0)
+    .map((d) => ({ feature: d.feature, value: round(n(f[d.feature])), contribution: round(d.contribution) }));
   return { churn: round(n(r.CHURN)), propensity: { CD: round(p.output_feature_1), SAVINGS: round(p.output_feature_2), CARD: round(p.output_feature_3),
-    AUTO: round(p.output_feature_4), MORTGAGE: round(p.output_feature_5) } };
+    AUTO: round(p.output_feature_4), MORTGAGE: round(p.output_feature_5) }, drivers,
+    notes: notes.map((m) => ({ date: s(m.D), note: s(m.NOTE), stored: s(m.STORED), live: s(m.LIVE) })) };
 }

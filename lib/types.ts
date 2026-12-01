@@ -47,4 +47,5 @@ export interface Campaigns {
 }
 
 export interface AiResult { text: string; source: 'sample' | 'live'; latencyMs?: number; sql?: string | null; table?: { columns: string[]; rows: (string | number | null)[][] } | null }
-export interface Rescore { churn: number; propensity: Record<string, number>; latencyMs: number; source: 'sample' | 'live' }
+export interface RescoreNote { date: string; note: string; stored: string; live: string }
+export interface Rescore { churn: number; propensity: Record<string, number>; drivers: Driver[]; notes: RescoreNote[]; latencyMs: number; source: 'sample' | 'live' }

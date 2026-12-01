@@ -1,0 +1,1 @@
+{"churn":0.0027,"propensity":{"CD":0.0052,"SAVINGS":0.0003,"CARD":0.0013,"AUTO":0.0024,"MORTGAGE":0.0015},"drivers":[{"feature":"DEPOSITS","value":2296.47,"contribution":0.6743},{"feature":"HAS_CARD","value":0,"contribution":0.1967},{"feature":"TENURE_YEARS","value":3,"contribution":0.1943}],"notes":[],"latencyMs":57053}

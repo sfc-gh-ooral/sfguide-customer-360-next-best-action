@@ -65,7 +65,7 @@ function Body({ d }: { d: Portfolio }) {
       </section>
 
       <div className="grid gap-5 lg:grid-cols-[1.6fr_1fr]">
-        <Card title="Deposit balances by product" sub="Month-end, all households ($M)" right={<Powered>Dynamic Tables</Powered>}>
+        <Card title="Deposit balances by product" sub="Month-end, all households ($M), from the HOUSEHOLD_MONTHLY Dynamic Table" right={<Powered>Dynamic Tables</Powered>}>
           <div className="h-[260px]">
             <ResponsiveContainer>
               <AreaChart data={trend} margin={{ left: -8, right: 8, top: 4 }}>

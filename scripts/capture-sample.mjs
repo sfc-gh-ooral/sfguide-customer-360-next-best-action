@@ -70,9 +70,11 @@ await pool(aiJobs, 4, async ({ id, role }) => {
   if (++done % 20 === 0) console.log(`summaries ${done}/${aiJobs.length}`);
 });
 
-if (!(RESUME && existsSync(file('rescore-timing')))) {
-  const r = await post('score', { role: 'banker', id: 'H00417' });
-  save('rescore-timing', { latencyMs: r.latencyMs, churn: r.churn });
+for (const id of STORIES) {
+  if (RESUME && existsSync(file(`rescore-${id}`))) continue;
+  const r = await post('score', { role: 'banker', id });
+  save(`rescore-${id}`, { churn: r.churn, propensity: r.propensity, drivers: r.drivers, notes: r.notes, latencyMs: r.latencyMs });
+  if (id === 'H00417') save('rescore-timing', { latencyMs: r.latencyMs, churn: r.churn });
 }
 for (const [i, question] of QUESTIONS.entries()) {
   const key = `agent-${i + 1}`;

@@ -32,7 +32,7 @@ flowchart LR
   V --> SV[Semantic view C360_SV] --> AG[Cortex Agent C360_AGENT]
   V --> APP[Next.js app: Portfolio, Households, Queue, Campaigns]
   AG --> APP
-  M -->|PREDICT_PROBA, live re-score| APP
+  M -->|PREDICT_PROBA + EXPLAIN, live re-score| APP
   APP -->|AI_COMPLETE| APP
   APP -->|assign / suppress / export| NA[NBA_ACTIONS]
 ```
@@ -40,10 +40,10 @@ flowchart LR
 | Capability | Where it's used |
 |---|---|
 | Dynamic Tables | `FEATURES.HOUSEHOLD_MONTHLY` (household-month balances, holdings, categorized spend, digital intent, AI-classified notes, profit) and `FEATURES.CUSTOMER_PROFIT_MONTHLY` |
-| Cortex `AI_CLASSIFY` | Intent of every service note at setup (`RAW.SERVICE_NOTES_AI`); the counts feed churn and propensity features and the Household view's event list |
+| Cortex `AI_CLASSIFY` | Intent of every service note at setup (`RAW.SERVICE_NOTES_AI`); the counts feed churn and propensity features and the Household view's event list. Re-score now classifies the household's three latest notes again, live, and shows whether each label matches setup |
 | Snowflake ML Feature Store | Entity `HOUSEHOLD` and feature view `HOUSEHOLD_SIGNALS` (3-month windows, deposit trend); point-in-time training set from `ML.TRAINING_SPINE` |
 | Snowflake ML Model Registry | `CHURN_MODEL` (binary XGBoost) and `PROPENSITY_MODEL` (6-class XGBoost); batch scoring in `ML.SCORE_HOUSEHOLDS`, live re-scoring from the app with `MODEL!PREDICT_PROBA` |
-| Model explainability (`explain`, Preview) | Top three SHAP churn drivers per household, shown in the Household view |
+| Model explainability (`explain`, Preview) | Top three SHAP churn drivers per household, shown in the Household view; Re-score now recomputes them live with `CHURN_MODEL!EXPLAIN` |
 | Cortex `AI_COMPLETE` | Relationship summary in the Household view, written from the data the current role can see |
 | Dynamic Data Masking | `CUSTOMERS.EMAIL`, `PHONE`, `FIRST_NAME`, `DATE_OF_BIRTH`: full for `C360_BANKER_ROLE`, masked for `C360_MARKETING_ROLE` |
 | Semantic View and Cortex Agents | `APP.C360_SV` over households, campaign touches and offer candidates; `APP.C360_AGENT` answers campaign questions with Cortex Analyst |
@@ -67,7 +67,7 @@ flowchart LR
 | Falling balances | Deposits fell more than 5% in each of the last three months | `DEPOSIT_DECLINES_3M = 3` | `APP.V_HOUSEHOLD_CURRENT` | Households, agent | 21 mass-affluent households also show outside-brokerage spend (story 1) |
 | Profit, 12 months | Illustrative unit economics per customer and household | Balance × product spread / 12 + 1.6% card interchange − $12 per account per month − $8 per branch visit, summed over 12 months | `FEATURES.CUSTOMER_PROFIT_MONTHLY` | Household view | Raman household $5,859 (decile 10) with one member at −$133 (story 2); 47 such households |
 | Churn score | Probability that deposit accounts close within 3 months | `CHURN_MODEL` predict_proba | `ML.HOUSEHOLD_SCORES` | Household view, Queue | Whitfield 0.99; test AUC 0.93, top-decile lift 8.4× |
-| Propensity | Probability that a product is the next one opened within 2 months | `PROPENSITY_MODEL` predict_proba, one class per product | `ML.HOUSEHOLD_SCORES` | Household view, Queue | Okafor mortgage 58% (story 4); test AUC 0.71 (auto) to 0.95 (savings) |
+| Propensity | Probability that a product is the next one opened within 2 months | `PROPENSITY_MODEL` predict_proba, one class per product | `ML.HOUSEHOLD_SCORES` | Household view, Queue | Okafor mortgage 67% (story 4); test AUC 0.71 (auto) to 0.95 (savings) |
 | Expected value | Value of the best eligible offer | Propensity × `OFFERS.ANNUAL_VALUE`; retention: churn × 0.35 × max(profit 12 months, 0) | `APP.V_OFFER_CANDIDATES` | Queue, Household view | Queue total $84.6k across 3,643 households; Whitfield retention review $595 |
 | Response rate | Share of touches clicked or accepted | `AVG(RESPONDED)` | `APP.V_CAMPAIGN_TOUCHES` | Campaigns, agent | 0% for "Mass market · under 35" on the premium card email versus 13.0% for "Mass affluent · 35 to 54" (story 3) |
 | Fatigued cell | Segment and offer with three or more touches per household | `touches / households >= 3` | `APP.V_CAMPAIGN_TOUCHES` | Campaigns | 1,120 touches to 192 households (5.8 each), 0 accepted; 164 now suppressed (story 3) |

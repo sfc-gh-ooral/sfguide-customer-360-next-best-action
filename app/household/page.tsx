@@ -78,7 +78,7 @@ function Dossier({ d, source, latencyMs }: { d: HouseholdDetail; source?: 'sampl
               <p className="mt-3 text-[13px] chip-spruce rounded-lg p-3">Looked at one account at a time, a member of this household loses money for the bank. The household as a whole is in the top profit decile, so pricing or fee decisions should be made at household level.</p>
             )}
           </Card>
-          <Card title="Balance history" sub="Month-end deposit balances by product" right={<Powered>Dynamic Tables</Powered>}>
+          <Card title="Balance history" sub="Month-end deposit balances by product, from the HOUSEHOLD_MONTHLY Dynamic Table" right={<Powered>Dynamic Tables</Powered>}>
             <div className="h-[220px]">
               <ResponsiveContainer>
                 <AreaChart data={hist} margin={{ left: -6, right: 8 }}>
@@ -94,7 +94,7 @@ function Dossier({ d, source, latencyMs }: { d: HouseholdDetail; source?: 'sampl
               </ResponsiveContainer>
             </div>
           </Card>
-          <Card title="Recent events" sub="Signal transactions, service notes classified by AI_CLASSIFY, campaign touches and account changes" right={<Powered>Cortex AI_CLASSIFY</Powered>}>
+          <Card title="Recent events" sub="Signal transactions, service notes classified by AI_CLASSIFY at setup (Re-score now classifies the latest notes again), campaign touches and account changes" right={<Powered>Cortex AI_CLASSIFY</Powered>}>
             <ol className="space-y-2.5">
               {d.events.slice(0, 14).map((e, i) => (
                 <li key={i} className="grid grid-cols-[88px_1fr] gap-3 text-[13px]">
@@ -138,14 +138,20 @@ function Scores({ d }: { d: HouseholdDetail }) {
   const [err, setErr] = useState<string | null>(null);
   const churn = res?.churn ?? h.churn;
   const props = res?.propensity ?? h.propensity;
+  const drivers = res?.drivers ?? h.drivers;
   const maxP = Math.max(0.05, ...PROPS.map((p) => props[p] ?? 0));
   const rescore = async () => {
     if (!mode) return;
     setBusy(true); setErr(null);
     try {
       setRes(await runRescore(mode, role, h.id, async () => {
+        // Recorded live re-scores for the story households; other households replay their batch results.
+        const rec = await sampleJson<Omit<Rescore, 'source'>>(`rescore-${h.id}`).catch(() => null);
+        if (rec) return rec;
         const t = await sampleJson<{ latencyMs: number }>('rescore-timing');
-        return { churn: h.churn ?? 0, propensity: h.propensity as Record<string, number>, latencyMs: t.latencyMs };
+        const notes = d.events.filter((e) => e.kind === 'Service note').slice(0, 3)
+          .map((e) => ({ date: e.date, note: e.detail.replace(/^[^:]+: /, ''), stored: e.title, live: e.title }));
+        return { churn: h.churn ?? 0, propensity: h.propensity as Record<string, number>, drivers: h.drivers, notes, latencyMs: t.latencyMs };
       }));
     } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   };
@@ -164,10 +170,10 @@ function Scores({ d }: { d: HouseholdDetail }) {
           </div>
         </div>
         <div className="text-[13px] min-w-0">
-          <div className="font-semibold mb-1">Top drivers <span className="font-normal" style={{ color: 'var(--muted)' }}>(SHAP, explain · Preview)</span></div>
+          <div className="font-semibold mb-1">Top drivers <span className="font-normal" style={{ color: 'var(--muted)' }}>(SHAP, CHURN_MODEL!EXPLAIN · Preview{res ? ', just now' : ', batch run'})</span></div>
           <ul className="space-y-1">
-            {h.drivers.length === 0 && <li style={{ color: 'var(--muted)' }}>No feature pushes the score up.</li>}
-            {h.drivers.map((x) => <li key={x.feature} className="flex justify-between gap-3"><span className="min-w-0">{featureLabel(x.feature)}</span><span className="tabular font-semibold shrink-0">{featureValue(x.feature, x.value)}</span></li>)}
+            {drivers.length === 0 && <li style={{ color: 'var(--muted)' }}>No feature pushes the score up.</li>}
+            {drivers.map((x) => <li key={x.feature} className="flex justify-between gap-3"><span className="min-w-0">{featureLabel(x.feature)}</span><span className="tabular font-semibold shrink-0">{featureValue(x.feature, x.value)}</span></li>)}
           </ul>
         </div>
       </div>
@@ -183,10 +189,24 @@ function Scores({ d }: { d: HouseholdDetail }) {
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button className="btn" onClick={rescore} disabled={busy}><RefreshCw className={`w-4 h-4 ${busy ? 'animate-spin' : ''}`} aria-hidden />Re-score now</button>
-        {res && (res.source === 'sample' ? <span className="chip chip-nba">Sample run · replays the batch scores</span>
+        {res && (res.source === 'sample' ? <span className="chip chip-nba">Sample run · replays results captured from Live</span>
           : <span className="chip chip-good">Live · {(res.latencyMs / 1000).toFixed(1)} s · scores match the batch run{Math.abs(res.churn - (h.churn ?? 0)) > 0.001 ? ' (changed)' : ''}</span>)}
       </div>
-      {busy && <div className="mt-3"><Steps expectedMs={mode === 'live' ? 30000 : 6000} steps={['Reading the household row from the HOUSEHOLD_SIGNALS feature view', 'Running CHURN_MODEL!PREDICT_PROBA on the warehouse', 'Running PROPENSITY_MODEL!PREDICT_PROBA for five products']} /></div>}
+      {res && res.notes.length > 0 && (
+        <div className="mt-4">
+          <div className="eyebrow mb-2">Latest service notes, classified again by AI_CLASSIFY</div>
+          <ul className="space-y-2">
+            {res.notes.map((x, i) => (
+              <li key={i} className="text-[13px]">
+                <div><span className="tabular" style={{ color: 'var(--muted)' }}>{x.date}</span> · <span className="font-semibold">{x.live}</span>
+                  {x.live === x.stored ? <span style={{ color: 'var(--muted)' }}> (matches setup)</span> : <span style={{ color: 'var(--apricot-ink)' }}> (setup said {x.stored})</span>}</div>
+                <div className="line-clamp-2" style={{ color: 'var(--muted)' }}>{x.note}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {busy && <div className="mt-3"><Steps expectedMs={mode === 'live' ? 60000 : 6000} steps={['Reading the household row from the HOUSEHOLD_SIGNALS feature view', 'Running CHURN_MODEL!PREDICT_PROBA and CHURN_MODEL!EXPLAIN on the warehouse', 'Running PROPENSITY_MODEL!PREDICT_PROBA for five products', 'Classifying the latest service notes with AI_CLASSIFY']} /></div>}
       {err && <div className="mt-3"><ErrorBox message={err} /></div>}
     </Card>
   );
