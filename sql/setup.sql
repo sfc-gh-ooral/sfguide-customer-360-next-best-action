@@ -115,7 +115,10 @@ SELECT t.*,
   IFF(N IN (417, 1208, 3150) OR (N <> 2031 AND C360_U(N, 14) < 0.5), 1, 0) AS H_CARD,
   IFF(N = 1208 OR (N NOT IN (417, 2031, 3150) AND C360_U(N, 15) < GET(ARRAY_CONSTRUCT(0.15, 0.3, 0.4, 0.25), SEG_I::INT)), 1, 0) AS H_MORTGAGE,
   IFF(N NOT IN (417, 1208, 2031, 3150) AND C360_U(N, 16) < 0.15, 1, 0) AS H_AUTO,
-  IFF(N = 417 OR (N NOT IN (1208, 2031, 3150) AND C360_U(N, 17) < 0.65), 1, 0) AS BROKER
+  IFF(N = 417 OR (N NOT IN (1208, 2031, 3150) AND C360_U(N, 17) < 0.65), 1, 0) AS BROKER,
+  -- noise: 30% of leaving households give no warning; 7% of staying households dip for two months and recover
+  IFF(N = 417 OR C360_U(N, 130) < 0.7, 1, 0) AS CHURN_SIGNAL,
+  IFF(N NOT IN (417, 1208, 2031, 3150) AND C360_U(N, 131) < 0.07, 2 + FLOOR(C360_U(N, 132) * 9), NULL) AS DIP_M
 FROM t;
 
 -- Buying intent per product: a signal shows up in month I-1..I, and 60% open the product in month I+1.
@@ -127,7 +130,9 @@ WITH p AS (
   SELECT COLUMN1 AS PRODUCT, COLUMN2 AS PI, COLUMN3 AS RATE FROM VALUES
     ('CD', 1, 0.12), ('SAVINGS', 2, 0.10), ('CARD', 3, 0.10), ('AUTO', 4, 0.07), ('MORTGAGE', 5, 0.06))
 SELECT h.N, p.PRODUCT, p.PI,
-  CASE WHEN h.N = 3150 AND p.PRODUCT = 'MORTGAGE' THEN 11 ELSE 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) END AS INTENT_M,
+  -- 35% of openings come with no visible signal (INTENT_M is NULL)
+  CASE WHEN h.N = 3150 AND p.PRODUCT = 'MORTGAGE' THEN 11
+       WHEN C360_U(h.N, 135 + p.PI) < 0.65 THEN 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) END AS INTENT_M,
   CASE WHEN h.N = 3150 THEN NULL
        WHEN C360_U(h.N, 50 + p.PI) < 0.6 AND 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) + 1 <= 12
        THEN 3 + FLOOR(C360_U(h.N, 40 + p.PI) * 10) + 1 END AS ACQ_M
@@ -199,7 +204,7 @@ FROM GEN_ACCT a JOIN GEN_HH h ON h.N = a.N;
 -- month from September 2026 for the households at risk now (story 1 is one of them).
 CREATE OR REPLACE TABLE BALANCES_MONTHLY AS
 WITH a AS (
-  SELECT ac.*, TO_NUMBER(SUBSTR(ac.HOUSEHOLD_ID, 2)) AS N, h.SEG_I, h.WEALTH, h.CHURN_M, h.RISK_NOW,
+  SELECT ac.*, TO_NUMBER(SUBSTR(ac.HOUSEHOLD_ID, 2)) AS N, h.SEG_I, h.WEALTH, h.CHURN_M, h.RISK_NOW, h.CHURN_SIGNAL, h.DIP_M,
          CASE ac.PRODUCT WHEN 'CHECKING' THEN 0 WHEN 'CD' THEN 1 WHEN 'SAVINGS' THEN 2 WHEN 'CARD' THEN 3 WHEN 'AUTO' THEN 4 ELSE 5 END AS PI,
          RIGHT(ac.ACCOUNT_ID, 1)::NUMBER AS MEMBER_NO,
          si.INTENT_M AS SAV_INTENT_M
@@ -230,7 +235,8 @@ SELECT ACCOUNT_ID, CUSTOMER_ID, HOUSEHOLD_ID, PRODUCT, LAST_DAY(MONTH_START) AS 
   ROUND(BASE_BAL
     * CASE WHEN PRODUCT IN ('MORTGAGE', 'AUTO') THEN 1 - IFF(PRODUCT = 'AUTO', 0.018, 0.004) * M
            ELSE 1 + 0.12 * (C360_U(N * 100 + M, 70 + PI) - 0.5) END
-    * CASE WHEN PRODUCT IN ('CHECKING', 'SAVINGS', 'CD') AND CHURN_M IS NOT NULL AND M >= CHURN_M - 3 THEN POWER(0.7, M - CHURN_M + 4)
+    * CASE WHEN PRODUCT IN ('CHECKING', 'SAVINGS', 'CD') AND CHURN_M IS NOT NULL AND CHURN_SIGNAL = 1 AND M >= CHURN_M - 3 THEN POWER(0.7, M - CHURN_M + 4)
+           WHEN PRODUCT IN ('CHECKING', 'SAVINGS', 'CD') AND DIP_M IS NOT NULL AND M BETWEEN DIP_M AND DIP_M + 1 THEN 0.8
            WHEN PRODUCT IN ('CHECKING', 'SAVINGS', 'CD') AND RISK_NOW = 1 AND M >= 10 THEN POWER(0.78, M - 9)
            ELSE 1 END
     * IFF(PRODUCT = 'CHECKING' AND MEMBER_NO = 1 AND M BETWEEN SAV_INTENT_M - 1 AND SAV_INTENT_M, 2.2, 1)
@@ -271,7 +277,7 @@ WHERE CASE tpl.T
   WHEN 4 THEN hm.N = 3150 AND hm.M >= 11 OR (hm.MORT_I IS NOT NULL AND hm.M >= hm.MORT_I - 1 AND C360_U(hm.N, 60) < 0.6)
   WHEN 10 THEN TRUE
   WHEN 11 THEN hm.CARD_ACCT IS NOT NULL AND hm.BROKER = 1 AND (
-         (hm.CHURN_M IS NOT NULL AND hm.M BETWEEN hm.CHURN_M - 3 AND hm.CHURN_M - 1)
+         (hm.CHURN_M IS NOT NULL AND hm.CHURN_SIGNAL = 1 AND hm.M BETWEEN hm.CHURN_M - 3 AND hm.CHURN_M - 1)
       OR (hm.RISK_NOW = 1 AND hm.M >= 10) OR (hm.CHURN_M IS NULL AND hm.RISK_NOW = 0 AND C360_U(hm.N * 100 + hm.M, 61) < 0.01))
   WHEN 12 THEN hm.MORT_I IS NOT NULL AND hm.M = hm.MORT_I - 1
   WHEN 13 THEN hm.MORT_I IS NOT NULL AND hm.M = hm.MORT_I
@@ -407,7 +413,7 @@ picks AS (
   -- Signal notes: leaving and at-risk households ask about moving money; mortgage intent asks about
   -- home purchase; CD intent asks about rates. Everyone else gets 0 to 2 routine notes.
   SELECT h.N, 'Moving money to another institution' AS INTENT, IFF(h.CHURN_M IS NOT NULL, h.CHURN_M - 2, 11) AS M, 1 AS K
-  FROM GEN_HH h WHERE (h.CHURN_M IS NOT NULL OR h.RISK_NOW = 1) AND C360_U(h.N, 120) < 0.6 AND h.N NOT IN (417)
+  FROM GEN_HH h WHERE (h.CHURN_M IS NOT NULL OR h.RISK_NOW = 1) AND C360_U(h.N, 120) < 0.45 AND h.N NOT IN (417)
   UNION ALL SELECT i.N, 'Home purchase or mortgage question', i.INTENT_M, 2 FROM GEN_INTENT i WHERE i.PRODUCT = 'MORTGAGE' AND C360_U(i.N, 121) < 0.5 AND i.N <> 3150
   UNION ALL SELECT i.N, 'Rate or CD inquiry', i.INTENT_M, 3 FROM GEN_INTENT i WHERE i.PRODUCT = 'CD' AND C360_U(i.N, 122) < 0.5
   UNION ALL SELECT h.N, GET(ARRAY_CONSTRUCT('Fee complaint', 'Card servicing', 'Digital banking access', 'General servicing', 'General servicing'),
@@ -445,3 +451,231 @@ FROM SERVICE_INTERACTIONS;
 DROP TABLE IF EXISTS GEN_HH;
 DROP TABLE IF EXISTS GEN_INTENT;
 DROP TABLE IF EXISTS GEN_ACCT;
+
+-- --------------------------------------------------------------------------
+-- 4. Dynamic Tables: household-month rollup and customer profitability
+-- --------------------------------------------------------------------------
+USE SCHEMA CUSTOMER_360_NBA.FEATURES;
+
+-- Monthly profit per account (illustrative): spread on deposits, interest on loans, card interchange,
+-- minus $12 a month to serve each account and $8 per branch visit.
+CREATE OR REPLACE DYNAMIC TABLE CUSTOMER_PROFIT_MONTHLY
+  TARGET_LAG = '1 day' WAREHOUSE = C360_WH
+  COMMENT = 'Monthly profit by customer and household (illustrative unit economics)'
+AS
+WITH acct AS (
+  SELECT b.CUSTOMER_ID, b.HOUSEHOLD_ID, b.MONTH_END,
+    SUM(b.BALANCE * CASE b.PRODUCT WHEN 'CHECKING' THEN 0.030 WHEN 'SAVINGS' THEN 0.010 WHEN 'CD' THEN 0.005
+                                   WHEN 'CARD' THEN 0.120 WHEN 'MORTGAGE' THEN 0.010 ELSE 0.018 END / 12) AS BALANCE_INCOME,
+    COUNT(*) AS ACCOUNTS
+  FROM CUSTOMER_360_NBA.RAW.BALANCES_MONTHLY b GROUP BY ALL),
+card AS (
+  SELECT a.CUSTOMER_ID, LAST_DAY(t.TXN_DATE) AS MONTH_END, SUM(-t.AMOUNT) * 0.016 AS INTERCHANGE
+  FROM CUSTOMER_360_NBA.RAW.TRANSACTIONS t JOIN CUSTOMER_360_NBA.RAW.ACCOUNTS a ON a.ACCOUNT_ID = t.ACCOUNT_ID
+  WHERE a.PRODUCT = 'CARD' AND t.AMOUNT < 0 GROUP BY ALL),
+visits AS (
+  SELECT CUSTOMER_ID, LAST_DAY(INTERACTION_DATE) AS MONTH_END, COUNT(*) AS BRANCH_VISITS
+  FROM CUSTOMER_360_NBA.RAW.SERVICE_INTERACTIONS WHERE CHANNEL = 'Branch' GROUP BY ALL)
+SELECT acct.CUSTOMER_ID, acct.HOUSEHOLD_ID, acct.MONTH_END, acct.ACCOUNTS,
+  ROUND(acct.BALANCE_INCOME + COALESCE(card.INTERCHANGE, 0) - 12 * acct.ACCOUNTS - 8 * COALESCE(visits.BRANCH_VISITS, 0), 2) AS PROFIT
+FROM acct LEFT JOIN card ON card.CUSTOMER_ID = acct.CUSTOMER_ID AND card.MONTH_END = acct.MONTH_END
+LEFT JOIN visits ON visits.CUSTOMER_ID = acct.CUSTOMER_ID AND visits.MONTH_END = acct.MONTH_END;
+
+-- One row per household per month: balances, product holdings, categorized spend, digital
+-- activity and AI-classified service intents. The Feature Store builds its windows on this.
+CREATE OR REPLACE DYNAMIC TABLE HOUSEHOLD_MONTHLY
+  TARGET_LAG = '1 day' WAREHOUSE = C360_WH
+  COMMENT = 'Household-month rollup of balances, spend, digital and service activity'
+AS
+WITH bal AS (
+  SELECT HOUSEHOLD_ID, MONTH_END,
+    SUM(IFF(PRODUCT IN ('CHECKING', 'SAVINGS', 'CD'), BALANCE, 0)) AS DEPOSITS,
+    SUM(IFF(PRODUCT IN ('MORTGAGE', 'AUTO'), BALANCE, 0)) AS LOANS,
+    SUM(IFF(PRODUCT = 'CARD', BALANCE, 0)) AS CARD_BALANCE,
+    COUNT(DISTINCT PRODUCT) AS PRODUCTS,
+    MAX(IFF(PRODUCT = 'SAVINGS', 1, 0)) AS HAS_SAVINGS, MAX(IFF(PRODUCT = 'CD', 1, 0)) AS HAS_CD,
+    MAX(IFF(PRODUCT = 'CARD', 1, 0)) AS HAS_CARD, MAX(IFF(PRODUCT = 'MORTGAGE', 1, 0)) AS HAS_MORTGAGE,
+    MAX(IFF(PRODUCT = 'AUTO', 1, 0)) AS HAS_AUTO
+  FROM CUSTOMER_360_NBA.RAW.BALANCES_MONTHLY GROUP BY ALL),
+txn AS (
+  SELECT HOUSEHOLD_ID, LAST_DAY(TXN_DATE) AS MONTH_END,
+    SUM(IFF(CATEGORY = 'Payroll deposit', AMOUNT, 0)) AS PAYROLL_IN,
+    COUNT(DISTINCT IFF(CATEGORY = 'Payroll deposit', MERCHANT, NULL)) AS PAYROLL_SOURCES,
+    MAX(IFF(MERCHANT = 'Payroll ACH · employer 2', 1, 0)) AS NEW_PAYROLL,
+    SUM(IFF(CATEGORY = 'Investments · outside brokerage', -AMOUNT, 0)) AS OUTSIDE_BROKERAGE,
+    SUM(IFF(CATEGORY = 'Home purchase', -AMOUNT, 0)) AS HOME_PURCHASE_SPEND,
+    SUM(IFF(CATEGORY = 'Auto', -AMOUNT, 0)) AS AUTO_SPEND,
+    SUM(IFF(CATEGORY = 'Travel', -AMOUNT, 0)) AS TRAVEL_SPEND,
+    SUM(IFF(AMOUNT < 0, -AMOUNT, 0)) AS TOTAL_SPEND
+  FROM CUSTOMER_360_NBA.RAW.TRANSACTIONS GROUP BY ALL),
+dig AS (
+  SELECT HOUSEHOLD_ID, LAST_DAY(SESSION_DATE) AS MONTH_END, COUNT(*) AS SESSIONS,
+    COUNT_IF(PAGE = 'CD rates') AS CD_RATE_VIEWS, COUNT_IF(PAGE = 'Mortgage rates') AS MORTGAGE_RATE_VIEWS, COUNT_IF(PAGE = 'Auto loans') AS AUTO_LOAN_VIEWS
+  FROM CUSTOMER_360_NBA.RAW.DIGITAL_SESSIONS GROUP BY ALL),
+svc AS (
+  SELECT HOUSEHOLD_ID, LAST_DAY(INTERACTION_DATE) AS MONTH_END,
+    COUNT_IF(AI_INTENT = 'Moving money to another institution') AS MOVING_MONEY_NOTES,
+    COUNT_IF(AI_INTENT = 'Rate or CD inquiry') AS RATE_NOTES,
+    COUNT_IF(AI_INTENT = 'Home purchase or mortgage question') AS HOME_NOTES,
+    COUNT_IF(AI_INTENT = 'Fee complaint') AS FEE_NOTES
+  FROM CUSTOMER_360_NBA.RAW.SERVICE_NOTES_AI GROUP BY ALL),
+prof AS (SELECT HOUSEHOLD_ID, MONTH_END, SUM(PROFIT) AS PROFIT FROM CUSTOMER_PROFIT_MONTHLY GROUP BY ALL)
+SELECT bal.*, h.SEGMENT, h.MARKETING_SEGMENT, h.REGION, h.TENURE_YEARS, h.MEMBERS,
+  COALESCE(txn.PAYROLL_IN, 0) AS PAYROLL_IN, COALESCE(txn.PAYROLL_SOURCES, 0) AS PAYROLL_SOURCES, COALESCE(txn.NEW_PAYROLL, 0) AS NEW_PAYROLL,
+  COALESCE(txn.OUTSIDE_BROKERAGE, 0) AS OUTSIDE_BROKERAGE, COALESCE(txn.HOME_PURCHASE_SPEND, 0) AS HOME_PURCHASE_SPEND,
+  COALESCE(txn.AUTO_SPEND, 0) AS AUTO_SPEND, COALESCE(txn.TRAVEL_SPEND, 0) AS TRAVEL_SPEND, COALESCE(txn.TOTAL_SPEND, 0) AS TOTAL_SPEND,
+  COALESCE(dig.SESSIONS, 0) AS SESSIONS, COALESCE(dig.CD_RATE_VIEWS, 0) AS CD_RATE_VIEWS,
+  COALESCE(dig.MORTGAGE_RATE_VIEWS, 0) AS MORTGAGE_RATE_VIEWS, COALESCE(dig.AUTO_LOAN_VIEWS, 0) AS AUTO_LOAN_VIEWS,
+  COALESCE(svc.MOVING_MONEY_NOTES, 0) AS MOVING_MONEY_NOTES, COALESCE(svc.RATE_NOTES, 0) AS RATE_NOTES,
+  COALESCE(svc.HOME_NOTES, 0) AS HOME_NOTES, COALESCE(svc.FEE_NOTES, 0) AS FEE_NOTES,
+  COALESCE(prof.PROFIT, 0) AS PROFIT
+FROM bal JOIN CUSTOMER_360_NBA.RAW.HOUSEHOLDS h ON h.HOUSEHOLD_ID = bal.HOUSEHOLD_ID
+LEFT JOIN txn ON txn.HOUSEHOLD_ID = bal.HOUSEHOLD_ID AND txn.MONTH_END = bal.MONTH_END
+LEFT JOIN dig ON dig.HOUSEHOLD_ID = bal.HOUSEHOLD_ID AND dig.MONTH_END = bal.MONTH_END
+LEFT JOIN svc ON svc.HOUSEHOLD_ID = bal.HOUSEHOLD_ID AND svc.MONTH_END = bal.MONTH_END
+LEFT JOIN prof ON prof.HOUSEHOLD_ID = bal.HOUSEHOLD_ID AND prof.MONTH_END = bal.MONTH_END;
+
+-- --------------------------------------------------------------------------
+-- 5. Snowflake ML: Feature Store, training, Model Registry
+-- --------------------------------------------------------------------------
+USE SCHEMA CUSTOMER_360_NBA.ML;
+
+-- Point-in-time labels. Each household is observed at seven month-ends (February to August 2026):
+--   CHURNED_3M    deposit accounts closed within the next 3 months
+--   NEXT_PRODUCT  first product opened within the next 2 months (0 none, 1 CD, 2 savings, 3 card, 4 auto, 5 mortgage)
+CREATE OR REPLACE VIEW TRAINING_SPINE AS
+WITH obs AS (
+  SELECT DISTINCT HOUSEHOLD_ID, MONTH_END AS OBS_DATE FROM CUSTOMER_360_NBA.FEATURES.HOUSEHOLD_MONTHLY
+  WHERE MONTH_END BETWEEN '2026-02-28' AND '2026-08-31' AND DEPOSITS > 0)
+SELECT o.HOUSEHOLD_ID, o.OBS_DATE,
+  IFF(EXISTS (SELECT 1 FROM CUSTOMER_360_NBA.RAW.ACCOUNTS a WHERE a.HOUSEHOLD_ID = o.HOUSEHOLD_ID AND a.CLOSE_DATE > o.OBS_DATE
+              AND a.CLOSE_DATE <= LAST_DAY(DATEADD(MONTH, 3, o.OBS_DATE))), 1, 0) AS CHURNED_3M,
+  COALESCE((SELECT MIN_BY(CASE a.PRODUCT WHEN 'CD' THEN 1 WHEN 'SAVINGS' THEN 2 WHEN 'CARD' THEN 3 WHEN 'AUTO' THEN 4 WHEN 'MORTGAGE' THEN 5 END, a.OPEN_DATE)
+            FROM CUSTOMER_360_NBA.RAW.ACCOUNTS a WHERE a.HOUSEHOLD_ID = o.HOUSEHOLD_ID AND a.PRODUCT <> 'CHECKING'
+              AND a.OPEN_DATE > o.OBS_DATE AND a.OPEN_DATE <= LAST_DAY(DATEADD(MONTH, 2, o.OBS_DATE))), 0) AS NEXT_PRODUCT
+FROM obs o;
+
+CREATE TABLE IF NOT EXISTS MODEL_EVAL (MODEL_NAME STRING, VERSION_NAME STRING, PAYLOAD VARIANT, CREATED_AT TIMESTAMP_NTZ);
+
+CREATE OR REPLACE PROCEDURE TRAIN_MODELS()
+RETURNS VARIANT
+LANGUAGE PYTHON
+RUNTIME_VERSION = '3.11'
+PACKAGES = ('snowflake-snowpark-python', 'snowflake-ml-python', 'xgboost', 'scikit-learn', 'pandas', 'numpy')
+HANDLER = 'run'
+COMMENT = 'Registers the HOUSEHOLD_SIGNALS feature view, trains the churn and propensity models, and logs them to the Model Registry'
+AS
+$$
+import json, numpy as np, pandas as pd, xgboost as xgb
+from sklearn.metrics import roc_auc_score
+from snowflake.ml.feature_store import FeatureStore, Entity, FeatureView, CreationMode
+from snowflake.ml.registry import Registry
+from snowflake.ml.model import task
+
+DB, WH = 'CUSTOMER_360_NBA', 'C360_WH'
+FEATURES = ['DEPOSITS', 'LOANS', 'CARD_BALANCE', 'PRODUCTS', 'HAS_SAVINGS', 'HAS_CD', 'HAS_CARD', 'HAS_MORTGAGE', 'HAS_AUTO',
+            'TENURE_YEARS', 'MEMBERS', 'SEGMENT_CODE', 'DEPOSIT_CHANGE_3M', 'DEPOSIT_DECLINES_3M', 'OUTSIDE_BROKERAGE_3M',
+            'HOME_PURCHASE_3M', 'NEW_PAYROLL_3M', 'AUTO_SPEND_2M', 'TRAVEL_SPEND_2M', 'CD_RATE_VIEWS_2M', 'MORTGAGE_RATE_VIEWS_2M',
+            'AUTO_LOAN_VIEWS_2M', 'SESSIONS_3M', 'MOVING_MONEY_NOTES_3M', 'RATE_NOTES_3M', 'HOME_NOTES_3M', 'FEE_NOTES_6M', 'PROFIT_3M']
+CLASSES = ['NONE', 'CD', 'SAVINGS', 'CARD', 'AUTO', 'MORTGAGE']
+
+SIGNALS_SQL = """
+SELECT HOUSEHOLD_ID, MONTH_END,
+  DEPOSITS::FLOAT AS DEPOSITS, LOANS::FLOAT AS LOANS, CARD_BALANCE::FLOAT AS CARD_BALANCE, PRODUCTS::FLOAT AS PRODUCTS,
+  HAS_SAVINGS::FLOAT AS HAS_SAVINGS, HAS_CD::FLOAT AS HAS_CD, HAS_CARD::FLOAT AS HAS_CARD, HAS_MORTGAGE::FLOAT AS HAS_MORTGAGE,
+  HAS_AUTO::FLOAT AS HAS_AUTO, TENURE_YEARS::FLOAT AS TENURE_YEARS, MEMBERS::FLOAT AS MEMBERS,
+  DECODE(SEGMENT, 'Mass market', 0, 'Mass affluent', 1, 'Affluent', 2, 3)::FLOAT AS SEGMENT_CODE,
+  COALESCE(DEPOSITS / NULLIF(LAG(DEPOSITS, 3) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END), 0) - 1, 0)::FLOAT AS DEPOSIT_CHANGE_3M,
+  SUM(DEPOSIT_DECLINE) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS DEPOSIT_DECLINES_3M,
+  SUM(OUTSIDE_BROKERAGE) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS OUTSIDE_BROKERAGE_3M,
+  SUM(HOME_PURCHASE_SPEND) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS HOME_PURCHASE_3M,
+  MAX(NEW_PAYROLL) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS NEW_PAYROLL_3M,
+  SUM(AUTO_SPEND) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)::FLOAT AS AUTO_SPEND_2M,
+  SUM(TRAVEL_SPEND) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)::FLOAT AS TRAVEL_SPEND_2M,
+  SUM(CD_RATE_VIEWS) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)::FLOAT AS CD_RATE_VIEWS_2M,
+  SUM(MORTGAGE_RATE_VIEWS) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)::FLOAT AS MORTGAGE_RATE_VIEWS_2M,
+  SUM(AUTO_LOAN_VIEWS) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)::FLOAT AS AUTO_LOAN_VIEWS_2M,
+  SUM(SESSIONS) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS SESSIONS_3M,
+  SUM(MOVING_MONEY_NOTES) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS MOVING_MONEY_NOTES_3M,
+  SUM(RATE_NOTES) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS RATE_NOTES_3M,
+  SUM(HOME_NOTES) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS HOME_NOTES_3M,
+  SUM(FEE_NOTES) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 5 PRECEDING AND CURRENT ROW)::FLOAT AS FEE_NOTES_6M,
+  SUM(PROFIT) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END ROWS BETWEEN 2 PRECEDING AND CURRENT ROW)::FLOAT AS PROFIT_3M
+FROM (SELECT *, IFF(DEPOSITS < 0.95 * LAG(DEPOSITS) OVER (PARTITION BY HOUSEHOLD_ID ORDER BY MONTH_END), 1, 0) AS DEPOSIT_DECLINE
+      FROM CUSTOMER_360_NBA.FEATURES.HOUSEHOLD_MONTHLY)"""
+
+def lift_top_decile(y, p):
+    n = max(1, len(p) // 10)
+    top = np.argsort(-p)[:n]
+    base = y.mean()
+    return round(float(y[top].mean() / base), 2) if base > 0 else None
+
+def run(session):
+    fs = FeatureStore(session=session, database=DB, name='FEATURES', default_warehouse=WH,
+                      creation_mode=CreationMode.CREATE_IF_NOT_EXIST)
+    hh = Entity(name='HOUSEHOLD', join_keys=['HOUSEHOLD_ID'], desc='A banking household (one or more customers)')
+    fs.register_entity(hh)
+    fv = fs.register_feature_view(
+        FeatureView(name='HOUSEHOLD_SIGNALS', entities=[hh], feature_df=session.sql(SIGNALS_SQL), timestamp_col='MONTH_END',
+                    refresh_freq='1 day', desc='Monthly household balances, holdings, spend signals, digital intent and AI-classified service intents'),
+        version='1', block=True, overwrite=True)
+
+    spine = session.table(f'{DB}.ML.TRAINING_SPINE')
+    ts = fs.generate_training_set(spine_df=spine, features=[fv], spine_timestamp_col='OBS_DATE',
+                                  spine_label_cols=['CHURNED_3M', 'NEXT_PRODUCT']).to_pandas()
+    ts['OBS_DATE'] = pd.to_datetime(ts['OBS_DATE'])
+    ts = ts.sort_values(['HOUSEHOLD_ID', 'OBS_DATE']).reset_index(drop=True)  # fixed row order -> same model every run
+    ts[FEATURES] = ts[FEATURES].astype('float64').fillna(0.0)
+    train = ts[ts.OBS_DATE <= '2026-06-30']
+    test = ts[ts.OBS_DATE > '2026-06-30']
+
+    reg = Registry(session=session, database_name=DB, schema_name='ML')
+    for name in ['CHURN_MODEL', 'PROPENSITY_MODEL']:
+        try:
+            reg.delete_model(name)
+        except Exception:
+            pass
+    session.sql(f'TRUNCATE TABLE {DB}.ML.MODEL_EVAL').collect()
+    out = {}
+
+    # Churn: binary XGBoost, logged with explainability (Preview) for SHAP drivers.
+    churn = xgb.XGBClassifier(max_depth=4, learning_rate=0.08, n_estimators=250, subsample=0.8, colsample_bytree=0.8,
+                              min_child_weight=5, random_state=7, n_jobs=1, eval_metric='auc')
+    churn.fit(train[FEATURES], train.CHURNED_3M)
+    p = churn.predict_proba(test[FEATURES])[:, 1]
+    imp = churn.get_booster().get_score(importance_type='gain'); tot = sum(imp.values())
+    churn_eval = {'auc': round(float(roc_auc_score(test.CHURNED_3M, p)), 4), 'liftTopDecile': lift_top_decile(test.CHURNED_3M.values, p),
+                  'trainRows': int(len(train)), 'testRows': int(len(test)), 'positiveRate': round(float(test.CHURNED_3M.mean()), 4),
+                  'importance': sorted([{'feature': k, 'importance': round(v / tot, 4)} for k, v in imp.items()], key=lambda r: -r['importance'])[:10],
+                  'features': FEATURES, 'trainWindow': 'Observed Feb to Jun 2026', 'testWindow': 'Observed Jul to Aug 2026'}
+    reg.log_model(churn, model_name='CHURN_MODEL', version_name='V1', sample_input_data=train[FEATURES].head(500),
+                  task=task.Task.TABULAR_BINARY_CLASSIFICATION, conda_dependencies=['xgboost'], target_platforms=['WAREHOUSE'],
+                  options={'enable_explainability': True}, comment='Household attrition within 3 months (XGBoost, synthetic data)',
+                  metrics={'test_auc': churn_eval['auc'], 'lift_top_decile': churn_eval['liftTopDecile']})
+    session.sql(f"INSERT INTO {DB}.ML.MODEL_EVAL SELECT 'CHURN_MODEL', 'V1', PARSE_JSON(?), SYSDATE()", params=[json.dumps(churn_eval)]).collect()
+    out['churn'] = {k: churn_eval[k] for k in ['auc', 'liftTopDecile']}
+
+    # Propensity: multi-class XGBoost over the next product opened (NONE, CD, SAVINGS, CARD, AUTO, MORTGAGE).
+    prop = xgb.XGBClassifier(objective='multi:softprob', num_class=6, max_depth=4, learning_rate=0.08, n_estimators=250,
+                             subsample=0.8, colsample_bytree=0.8, min_child_weight=3, random_state=7, n_jobs=1, eval_metric='mlogloss')
+    prop.fit(train[FEATURES], train.NEXT_PRODUCT)
+    pp = prop.predict_proba(test[FEATURES])
+    per_class = []
+    for i, c in enumerate(CLASSES[1:], start=1):
+        y = (test.NEXT_PRODUCT.values == i).astype(int)
+        per_class.append({'product': c, 'positives': int(y.sum()),
+                          'auc': round(float(roc_auc_score(y, pp[:, i])), 4) if 0 < y.sum() < len(y) else None,
+                          'liftTopDecile': lift_top_decile(y, pp[:, i])})
+    imp = prop.get_booster().get_score(importance_type='gain'); tot = sum(imp.values())
+    prop_eval = {'classes': CLASSES, 'perProduct': per_class, 'trainRows': int(len(train)), 'testRows': int(len(test)),
+                 'importance': sorted([{'feature': k, 'importance': round(v / tot, 4)} for k, v in imp.items()], key=lambda r: -r['importance'])[:10],
+                 'features': FEATURES, 'horizon': 'Next 2 months'}
+    reg.log_model(prop, model_name='PROPENSITY_MODEL', version_name='V1', sample_input_data=train[FEATURES].head(500),
+                  task=task.Task.TABULAR_MULTI_CLASSIFICATION, conda_dependencies=['xgboost'], target_platforms=['WAREHOUSE'],
+                  options={'enable_explainability': False}, comment='Next product within 2 months (multi-class XGBoost, synthetic data)')
+    session.sql(f"INSERT INTO {DB}.ML.MODEL_EVAL SELECT 'PROPENSITY_MODEL', 'V1', PARSE_JSON(?), SYSDATE()", params=[json.dumps(prop_eval)]).collect()
+    out['propensity'] = per_class
+    return out
+$$;
+
+CALL TRAIN_MODELS();
