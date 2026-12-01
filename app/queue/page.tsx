@@ -6,7 +6,7 @@ import { BellOff, Download, UserPlus } from 'lucide-react';
 import { PageHeader } from '@/components/Shell';
 import { Card, ErrorBox, Kpi, Powered, Skeleton, SourceNote } from '@/components/ui';
 import { postAction, useC360, useOp } from '@/lib/c360-data';
-import { int, pct, usd, usdShort } from '@/lib/format';
+import { int, pct, score, usd, usdShort } from '@/lib/format';
 import type { Queue, QueueRow } from '@/lib/types';
 
 const BANKERS = ['Jordan Pike (Northeast team)', 'Alana Reyes (Southeast team)', 'Sam Okoro (Midwest team)', 'Lee Marchetti (West team)'];
@@ -20,6 +20,7 @@ export default function QueuePage() {
   const [local, setLocal] = useState<Record<string, { action: string; assignee?: string }>>({});
   const [msg, setMsg] = useState<{ text: string; tone: 'good' | 'risk' } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [limit, setLimit] = useState(25);
 
   const rows = useMemo(() => (data?.rows ?? []).filter((r) => (offer === 'all' || r.offer === offer) && local[r.id]?.action !== 'Suppressed'), [data, offer, local]);
   const maxEv = Math.max(1, ...rows.map((r) => r.expectedValue));
@@ -78,14 +79,14 @@ export default function QueuePage() {
               <table className="tbl min-w-[940px]">
                 <thead><tr><th className="w-8"><span className="sr-only">Select</span></th><th>#</th><th>Household</th><th>Next best offer</th><th>Reason</th><th>Channel</th><th className="text-right">Expected value</th><th>Status</th></tr></thead>
                 <tbody>
-                  {rows.map((r) => {
+                  {rows.slice(0, limit).map((r) => {
                     const st = local[r.id] ?? (r.lastAction ? { action: r.lastAction, assignee: r.assignee ?? undefined } : null);
                     return (
                       <tr key={r.id}>
                         <td><input type="checkbox" checked={sel.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.name}`} /></td>
                         <td className="tabular" style={{ color: 'var(--muted)' }}>{r.rank}</td>
                         <td><Link href={`/household?id=${r.id}`} className="font-semibold hover:underline">{r.name}</Link>
-                          <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>{r.marketingSegment} · {usdShort(r.deposits)} · churn {r.churn.toFixed(2)}</div></td>
+                          <div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>{r.marketingSegment} · {usdShort(r.deposits)} · churn {score(r.churn)}</div></td>
                         <td><span className="chip chip-nba">{r.offer}</span><div className="text-[11.5px] mt-0.5 tabular" style={{ color: 'var(--muted)' }}>propensity {pct(r.propensity, 1)}</div></td>
                         <td className="text-[12.5px] max-w-[280px]">{r.reason}</td>
                         <td className="text-[12.5px] whitespace-nowrap">{r.channel}</td>
@@ -97,6 +98,7 @@ export default function QueuePage() {
                 </tbody>
               </table>
             </div>
+            {rows.length > limit && <div className="p-4 text-center"><button className="btn" onClick={() => setLimit((l) => l + 25)}>Show 25 more of {rows.length}</button></div>}
           </Card>
         </div>
       )}

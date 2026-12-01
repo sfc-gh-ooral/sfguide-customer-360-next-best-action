@@ -15,7 +15,7 @@ export function summaryPrompt(d: HouseholdDetail): string {
   };
   return 'You are briefing a relationship banker before a call. Using only the facts below, write a relationship summary in Markdown: ' +
     'one bold headline sentence, then three short sections titled "Relationship", "What changed" and "Suggested conversation" (2-3 bullets each). ' +
-    'Use the numbers as given and round dollar amounts to the nearest $100. Mention the churn score and the best eligible offer. ' +
+    'Use the numbers as given and round dollar amounts to the nearest $100. Service notes record what a customer asked or said, not completed transactions: say "asked about moving" rather than "moved" unless a transaction shows it. Use ### for the section titles. Mention the churn score and the best eligible offer. ' +
     'Do not name any real bank, brokerage or company; refer to them generically. This is synthetic data and scores are illustrative; ' +
     'offer eligibility and fair-lending review stay with the bank, so do not promise approval.\n\nFacts: ' + JSON.stringify(facts);
 }

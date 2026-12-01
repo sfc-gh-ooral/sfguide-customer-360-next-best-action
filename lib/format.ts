@@ -39,3 +39,6 @@ export function featureValue(f: string, v: number): string {
   if (f === 'SEGMENT_CODE') return ['Mass market', 'Mass affluent', 'Affluent', 'Small business owner'][v] ?? String(v);
   return int(v);
 }
+
+// Model scores are shown floored to two decimals, so 0.9988 reads 0.99 rather than a certain 1.00.
+export const score = (v: number | null | undefined) => (v === null || v === undefined ? '—' : (Math.floor(v * 100) / 100).toFixed(2));

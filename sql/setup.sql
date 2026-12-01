@@ -911,8 +911,8 @@ CREATE OR REPLACE SEMANTIC VIEW C360_SV
     HOUSEHOLDS.HOLDS_CD AS HAS_CD COMMENT = '1 if the household holds a CD today',
     HOUSEHOLDS.HOLDS_MORTGAGE AS HAS_MORTGAGE COMMENT = '1 if the household holds a mortgage today',
     HOUSEHOLDS.HOLDS_CARD AS HAS_CARD COMMENT = '1 if the household holds a credit card today',
-    HOUSEHOLDS.LIFE_EVENT AS NEW_PAYROLL_3M > 0 AND HOME_PURCHASE_3M > 0
-      COMMENT = 'TRUE when a new payroll source and home-purchase spend both appear in the last three months',
+    HOUSEHOLDS.LIFE_EVENT AS STATUS = 'Active' AND NEW_PAYROLL_3M > 0 AND HOME_PURCHASE_3M > 0 AND HAS_MORTGAGE = 0
+      COMMENT = 'TRUE for active households without a mortgage that show a new payroll source and home-purchase spend in the last three months',
     TOUCHES.CAMPAIGN AS CAMPAIGN_NAME COMMENT = 'Campaign name',
     TOUCHES.TOUCH_OFFER AS OFFER_NAME COMMENT = 'Offer promoted by the touch',
     TOUCHES.TOUCH_PRODUCT AS PRODUCT COMMENT = 'Product promoted: CD, SAVINGS, CARD, AUTO' SAMPLE_VALUES ('CD', 'SAVINGS', 'CARD', 'AUTO'),

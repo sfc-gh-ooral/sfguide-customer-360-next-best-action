@@ -9,6 +9,7 @@ const n = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 const nn = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 const s = (v: unknown) => (v === null || v === undefined ? '' : String(v));
 const AS_OF = '2026-11-30';
+const usdK = (v: number) => `$${Math.round(v / 1000)}k`;
 
 // Columns shared by the household list and the household header.
 const HH_COLS = `h.HOUSEHOLD_ID, h.HOUSEHOLD_NAME, h.SEGMENT, h.MARKETING_SEGMENT, h.REGION, h.STATUS, h.MEMBERS, h.TENURE_YEARS,
@@ -49,7 +50,7 @@ export async function livePortfolio(role: RoleId): Promise<Portfolio> {
   const trend = [...months.values()];
   const pen = await query<Row>(role, `
     SELECT p.PRODUCT, COUNT_IF(p.HELD = 1) AS HOUSEHOLDS, AVG(p.HELD)::FLOAT AS SHARE
-    FROM (SELECT HOUSEHOLD_ID, 1 AS CHECKING, HAS_SAVINGS AS SAVINGS, HAS_CD AS CD, HAS_CARD AS CARD, HAS_MORTGAGE AS MORTGAGE, HAS_AUTO AS AUTO
+    FROM (SELECT HOUSEHOLD_ID, 1::FLOAT AS CHECKING, HAS_SAVINGS::FLOAT AS SAVINGS, HAS_CD::FLOAT AS CD, HAS_CARD::FLOAT AS CARD, HAS_MORTGAGE::FLOAT AS MORTGAGE, HAS_AUTO::FLOAT AS AUTO
           FROM V_HOUSEHOLD_CURRENT WHERE STATUS = 'Active')
       UNPIVOT (HELD FOR PRODUCT IN (CHECKING, SAVINGS, CD, CARD, MORTGAGE, AUTO)) p
     GROUP BY p.PRODUCT ORDER BY SHARE DESC`);
@@ -57,18 +58,18 @@ export async function livePortfolio(role: RoleId): Promise<Portfolio> {
     SELECT SEGMENT, COUNT(*) AS HOUSEHOLDS, COUNT_IF(STATUS = 'Attrited') AS ATTRITED, COUNT_IF(CHURN_SCORE >= 0.5) AS AT_RISK
     FROM V_HOUSEHOLD_CURRENT GROUP BY SEGMENT ORDER BY ATTRITED / COUNT(*) DESC`);
   const [spot] = await query<Row>(role, `
-    WITH falling AS (SELECT HOUSEHOLD_ID, HOUSEHOLD_NAME, DEPOSIT_CHANGE_3M, OUTSIDE_BROKERAGE_3M FROM V_HOUSEHOLD_CURRENT
+    WITH falling AS (SELECT HOUSEHOLD_ID, HOUSEHOLD_NAME, DEPOSIT_CHANGE_3M, DEPOSITS / (1 + DEPOSIT_CHANGE_3M) - DEPOSITS AS LOST FROM V_HOUSEHOLD_CURRENT
                      WHERE STATUS = 'Active' AND BALANCES_FALLING AND SEGMENT = 'Mass affluent' AND OUTSIDE_BROKERAGE_3M > 0),
          hidden AS (SELECT h.HOUSEHOLD_ID, h.HOUSEHOLD_NAME, c.FIRST_NAME, c.PROFIT_12M FROM V_HOUSEHOLD_CURRENT h
                     JOIN V_CUSTOMERS c ON c.HOUSEHOLD_ID = h.HOUSEHOLD_ID WHERE h.PROFIT_DECILE = 10 AND c.PROFIT_12M < 0 AND h.STATUS = 'Active'),
-         life AS (SELECT HOUSEHOLD_ID, HOUSEHOLD_NAME, HOME_PURCHASE_3M FROM V_HOUSEHOLD_CURRENT
+         life AS (SELECT HOUSEHOLD_ID, HOUSEHOLD_NAME, P_MORTGAGE FROM V_HOUSEHOLD_CURRENT
                   WHERE STATUS = 'Active' AND NEW_PAYROLL_3M > 0 AND HOME_PURCHASE_3M > 0 AND HAS_MORTGAGE = 0)
-    SELECT (SELECT COUNT(*) FROM falling) AS F_N, (SELECT MIN_BY(HOUSEHOLD_ID, DEPOSIT_CHANGE_3M) FROM falling) AS F_ID,
-      (SELECT MIN_BY(HOUSEHOLD_NAME, DEPOSIT_CHANGE_3M) FROM falling) AS F_NAME, (SELECT MIN(DEPOSIT_CHANGE_3M)::FLOAT FROM falling) AS F_CHG,
+    SELECT (SELECT COUNT(*) FROM falling) AS F_N, (SELECT MAX_BY(HOUSEHOLD_ID, LOST) FROM falling) AS F_ID,
+      (SELECT MAX_BY(HOUSEHOLD_NAME, LOST) FROM falling) AS F_NAME, (SELECT MAX_BY(DEPOSIT_CHANGE_3M, LOST)::FLOAT FROM falling) AS F_CHG, (SELECT MAX(LOST)::FLOAT FROM falling) AS F_LOST,
       (SELECT COUNT(DISTINCT HOUSEHOLD_ID) FROM hidden) AS H_N, (SELECT MIN_BY(HOUSEHOLD_ID, PROFIT_12M) FROM hidden) AS H_ID,
       (SELECT MIN_BY(HOUSEHOLD_NAME, PROFIT_12M) FROM hidden) AS H_NAME,
-      (SELECT COUNT(*) FROM life) AS L_N, (SELECT MAX_BY(HOUSEHOLD_ID, HOME_PURCHASE_3M) FROM life) AS L_ID,
-      (SELECT MAX_BY(HOUSEHOLD_NAME, HOME_PURCHASE_3M) FROM life) AS L_NAME`);
+      (SELECT COUNT(*) FROM life) AS L_N, (SELECT MAX_BY(HOUSEHOLD_ID, P_MORTGAGE) FROM life) AS L_ID,
+      (SELECT MAX_BY(HOUSEHOLD_NAME, P_MORTGAGE) FROM life) AS L_NAME, (SELECT MAX(P_MORTGAGE)::FLOAT FROM life) AS L_P`);
   const [fat] = await query<Row>(role, `
     SELECT COUNT(DISTINCT HOUSEHOLD_ID) AS HH, COUNT(*) AS TOUCHES, SUM(ACCEPTED) AS ACCEPTED FROM V_CAMPAIGN_TOUCHES
     WHERE MARKETING_SEGMENT = 'Mass market · under 35' AND OFFER_ID = 'O-CARD'`);
@@ -82,13 +83,13 @@ export async function livePortfolio(role: RoleId): Promise<Portfolio> {
     attritionBySegment: seg.map((r) => ({ segment: s(r.SEGMENT), households: n(r.HOUSEHOLDS), attrited: n(r.ATTRITED), rate: n(r.ATTRITED) / Math.max(1, n(r.HOUSEHOLDS)), atRisk: n(r.AT_RISK) })),
     spotlights: [
       { kind: 'falling', count: n(spot.F_N), householdId: s(spot.F_ID), title: `${n(spot.F_N)} mass-affluent households with falling balances and outside-brokerage spend`,
-        detail: `${s(spot.F_NAME)}: deposits down ${Math.round(-100 * n(spot.F_CHG))}% in three months.` },
+        detail: `${s(spot.F_NAME)}: deposits down ${Math.round(-100 * n(spot.F_CHG))}% (${usdK(n(spot.F_LOST))}) in three months.` },
       { kind: 'hidden', count: n(spot.H_N), householdId: s(spot.H_ID), title: `${n(spot.H_N)} top-decile households hide an unprofitable customer`,
         detail: `${s(spot.H_NAME)}: one member loses money at account level; the household is in the top profit decile.` },
       { kind: 'fatigue', count: n(fat.HH), title: `${n(fat.TOUCHES).toLocaleString('en-US')} premium card emails to "Mass market · under 35", ${n(fat.ACCEPTED)} accepted`,
         detail: `${n(fat.HH)} households got the same offer up to six times this year.` },
       { kind: 'lifeevent', count: n(spot.L_N), householdId: s(spot.L_ID), title: `${n(spot.L_N)} households show a home-purchase life event`,
-        detail: `${s(spot.L_NAME)}: new payroll deposit and home-purchase spend; no current campaign offers a mortgage.` },
+        detail: `${s(spot.L_NAME)}: new payroll deposit and home-purchase spend, ${Math.round(100 * n(spot.L_P))}% mortgage propensity; no current campaign offers a mortgage.` },
     ],
   };
 }
@@ -102,12 +103,12 @@ const LIST_FILTERS: Record<string, string> = {
 };
 export const HOUSEHOLD_FILTERS = Object.keys(LIST_FILTERS);
 
-// Up to 120 households for a filter, most valuable first (the filter text is from a fixed list, never user input).
+// Up to 80 households for a filter, most valuable first (the filter text is from a fixed list, never user input).
 export async function liveHouseholds(role: RoleId, filter: string): Promise<{ rows: HouseholdRow[]; total: number }> {
   const where = LIST_FILTERS[filter] ?? LIST_FILTERS.all;
   const [c] = await query<Row>(role, `SELECT COUNT(*) AS N FROM V_HOUSEHOLD_CURRENT h WHERE ${where}`);
   const rows = await query<Row>(role, `SELECT ${HH_COLS} FROM V_HOUSEHOLD_CURRENT h LEFT JOIN V_NBA_QUEUE q ON q.HOUSEHOLD_ID = h.HOUSEHOLD_ID
-    WHERE ${where} ORDER BY COALESCE(q.EXPECTED_VALUE, 0) DESC, h.DEPOSITS DESC LIMIT 120`);
+    WHERE ${where} ORDER BY COALESCE(q.EXPECTED_VALUE, 0) DESC, h.DEPOSITS DESC LIMIT 80`);
   return { rows: rows.map(toHousehold), total: n(c.N) };
 }
 
@@ -197,7 +198,7 @@ export async function liveCampaigns(role: RoleId): Promise<Campaigns> {
   return {
     campaigns: camps.map((r) => ({ id: s(r.CAMPAIGN_ID), name: s(r.CAMPAIGN_NAME), offer: s(r.OFFER), channel: s(r.CHANNEL), touches: n(r.TOUCHES),
       households: n(r.HH), openRate: n(r.OPEN_RATE), responseRate: n(r.RESP), acceptRate: n(r.ACC) })),
-    matrix: m.map(({ accepted: _a, ...rest }) => rest),
+    matrix: m.map((c) => ({ segment: c.segment, offer: c.offer, touches: c.touches, households: c.households, touchesPerHousehold: c.touchesPerHousehold, responseRate: c.responseRate, acceptRate: c.acceptRate })),
     fatigue: m.filter((c) => c.touchesPerHousehold >= 3).sort((a, b) => a.acceptRate - b.acceptRate || b.touches - a.touches)
       .map((c) => ({ segment: c.segment, offer: c.offer, touches: c.touches, households: c.households, touchesPerHousehold: c.touchesPerHousehold,
         accepted: c.accepted, suppressedNow: suppressed.get(`${c.segment}|${c.offer}`) ?? 0 })),

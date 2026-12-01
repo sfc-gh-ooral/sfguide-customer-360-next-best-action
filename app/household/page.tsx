@@ -2,14 +2,14 @@
 
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { Suspense, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { ArrowLeft, Check, RefreshCw, Sparkles, X } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PageHeader } from '@/components/Shell';
 import { AiLabel, Bar, Card, ErrorBox, Markdown, Powered, Skeleton, SourceNote, Steps } from '@/components/ui';
 import { Flags } from '@/components/Flags';
 import { runAi, runRescore, sampleJson, useC360, useOp } from '@/lib/c360-data';
-import { dateLabel, featureLabel, featureValue, monthLabel, pct, PRODUCT_LABEL, usd, usdShort } from '@/lib/format';
+import { dateLabel, featureLabel, featureValue, monthLabel, pct, PRODUCT_LABEL, score, usd, usdShort } from '@/lib/format';
 import type { AiResult, HouseholdDetail, Rescore } from '@/lib/types';
 
 const tip = { contentStyle: { background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 10, fontSize: 12.5, color: 'var(--ink)' } };
@@ -154,13 +154,13 @@ function Scores({ d }: { d: HouseholdDetail }) {
   return (
     <Card title="Churn and propensity" sub="XGBoost models from the Model Registry, on Feature Store features as of Nov 30" right={<Powered>Snowflake ML</Powered>}>
       <div className="flex items-center gap-4">
-        <div className="relative w-[92px] h-[92px] shrink-0" aria-label={`Churn score ${churn.toFixed(2)}`}>
+        <div className="relative w-[92px] h-[92px] shrink-0" aria-label={`Churn score ${score(churn)}`}>
           <svg viewBox="0 0 36 36" className="w-full h-full -rotate-90" aria-hidden>
             <circle cx="18" cy="18" r="15.5" fill="none" stroke="var(--well)" strokeWidth="4" />
             <circle cx="18" cy="18" r="15.5" fill="none" stroke={tone} strokeWidth="4" strokeLinecap="round" strokeDasharray={`${Math.max(1.5, churn * 97.4)} 97.4`} />
           </svg>
           <div className="absolute inset-0 grid place-items-center text-center">
-            <div><div className="font-display text-[22px] font-semibold tabular leading-none" style={{ color: tone }}>{churn.toFixed(2)}</div><div className="text-[10px] uppercase tracking-wider mt-0.5" style={{ color: 'var(--muted)' }}>churn</div></div>
+            <div><div className="font-display text-[22px] font-semibold tabular leading-none" style={{ color: tone }}>{score(churn)}</div><div className="text-[10px] uppercase tracking-wider mt-0.5" style={{ color: 'var(--muted)' }}>churn</div></div>
           </div>
         </div>
         <div className="text-[13px] min-w-0">
@@ -186,7 +186,7 @@ function Scores({ d }: { d: HouseholdDetail }) {
         {res && (res.source === 'sample' ? <span className="chip chip-nba">Sample run · replays the batch scores</span>
           : <span className="chip chip-good">Live · {(res.latencyMs / 1000).toFixed(1)} s · scores match the batch run{Math.abs(res.churn - (h.churn ?? 0)) > 0.001 ? ' (changed)' : ''}</span>)}
       </div>
-      {busy && <div className="mt-3"><Steps expectedMs={mode === 'live' ? 20000 : 6000} steps={['Reading the household row from the HOUSEHOLD_SIGNALS feature view', 'Running CHURN_MODEL!PREDICT_PROBA on the warehouse', 'Running PROPENSITY_MODEL!PREDICT_PROBA for five products']} /></div>}
+      {busy && <div className="mt-3"><Steps expectedMs={mode === 'live' ? 30000 : 6000} steps={['Reading the household row from the HOUSEHOLD_SIGNALS feature view', 'Running CHURN_MODEL!PREDICT_PROBA on the warehouse', 'Running PROPENSITY_MODEL!PREDICT_PROBA for five products']} /></div>}
       {err && <div className="mt-3"><ErrorBox message={err} /></div>}
     </Card>
   );
@@ -197,6 +197,11 @@ function Summary({ d }: { d: HouseholdDetail }) {
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<AiResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [featured, setFeatured] = useState<string[] | null>(null);
+  useEffect(() => {
+    if (mode !== 'sample') return;
+    sampleJson<{ ids: string[] }>('featured').then((f) => setFeatured(f.ids)).catch(() => setFeatured([]));
+  }, [mode]);
   const go = async () => {
     if (!mode) return;
     setBusy(true); setErr(null); setRes(null);
@@ -205,7 +210,9 @@ function Summary({ d }: { d: HouseholdDetail }) {
   };
   return (
     <Card title="Relationship summary" sub="Written by AI_COMPLETE from this household's data, as the current role sees it" right={<Powered>Cortex AI_COMPLETE</Powered>}>
-      {!res && !busy && <button className="btn btn-primary" onClick={go}><Sparkles className="w-4 h-4" aria-hidden />Write summary</button>}
+      {!res && !busy && (mode === 'sample' && featured && !featured.includes(d.household.id)
+        ? <p className="text-[13px]" style={{ color: 'var(--muted)' }}>Sample summaries are bundled for {featured.length} featured households: the planted stories, the spotlights and the top of the queue. <Link className="underline" href="/household?id=H00417">Open the Whitfield household</Link>, or switch to Live mode to write one for this household.</p>
+        : <button className="btn btn-primary" onClick={go}><Sparkles className="w-4 h-4" aria-hidden />Write summary</button>)}
       {busy && <Steps expectedMs={mode === 'live' ? 9000 : 6000} steps={['Reading the household under the current role (masking applies)', 'Building the fact pack: balances, scores, events, offers', 'Generating the summary with AI_COMPLETE']} />}
       {err && <ErrorBox message={err} />}
       {res && (

@@ -70,7 +70,7 @@ function Body({ d }: { d: Campaigns }) {
                     const fat = c.touchesPerHousehold >= 3;
                     return (
                       <td key={o} className="text-center tabular text-[13px]" title={`${int(c.touches)} touches · ${int(c.households)} households · ${pct(c.acceptRate)} accepted`}
-                        style={{ background: `color-mix(in srgb, var(--spruce) ${Math.round(a * 70)}%, transparent)`, color: a > 0.55 ? 'var(--spruce-ink)' : undefined,
+                        style={{ background: `color-mix(in srgb, var(--spruce) ${Math.round(a * 60)}%, transparent)`, color: a > 0.8 ? 'var(--spruce-ink)' : undefined,
                           backgroundImage: fat ? 'repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--risk) 22%, transparent) 6px 8px)' : undefined }}>
                         {pct(c.responseRate, 1)}<div className="text-[10.5px] opacity-80">{c.touchesPerHousehold.toFixed(1)}×</div>
                       </td>
