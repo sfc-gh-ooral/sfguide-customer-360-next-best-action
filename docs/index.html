@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Customer 360 and Next Best Action · Snowflake example</title>
+<meta name="description" content="One view of every bank customer and household, with churn and propensity scores and a ranked next best offer. Synthetic data, runs without an account.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='16' fill='%230F4C45'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23F6F3EC' stroke-width='2'/%3E%3Ccircle cx='16' cy='16' r='4' fill='%23F6F3EC'/%3E%3Cpath d='M22 10l5-5M22.5 5H27v4.5' fill='none' stroke='%23F59E6C' stroke-width='2.4' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+@font-face { font-family: "Literata"; src: url("fonts/literata.woff2") format("woff2"); font-weight: 200 900; font-display: swap; }
+@font-face { font-family: "Onest"; src: url("fonts/onest.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+:root { --oat:#F6F3EC; --card:#FFFFFF; --well:#EEE9DD; --line:#DDD5C4; --ink:#15231F; --muted:#55625D; --spruce:#0F4C45; --spruce-ink:#FFFFFF;
+  --spruce-soft:#DCEBE6; --apricot:#F59E6C; --apricot-ink:#B4521F; --apricot-soft:#FCE6D8; --sky:#2F6690; --sky-soft:#DCE8F2; color-scheme: light; }
+@media (prefers-color-scheme: dark) { :root { --oat:#0E1614; --card:#15201D; --well:#1C2925; --line:#2A3A35; --ink:#E8EEEA; --muted:#9DB0A8; --spruce:#5FC2A9;
+  --spruce-ink:#0E1614; --spruce-soft:#173A33; --apricot-ink:#F59E6C; --apricot-soft:#3A2619; --sky:#8EC1E8; --sky-soft:#172B3B; color-scheme: dark; } }
+* { box-sizing: border-box; }
+html { overflow-x: clip; }
+body { margin: 0; background: var(--oat); color: var(--ink); font: 16px/1.6 "Onest", ui-sans-serif, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+a { color: inherit; }
+h1, h2, h3 { font-family: "Literata", Georgia, serif; letter-spacing: -.01em; line-height: 1.15; margin: 0; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 0 22px; }
+header.top { background: var(--card); border-bottom: 1px solid var(--line); }
+header.top .wrap { display: flex; align-items: center; gap: 16px; height: 62px; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
+.brand b { font-family: "Literata", serif; font-size: 17px; display: block; line-height: 1.1; }
+.brand small { font-size: 10.5px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); }
+.top nav { margin-left: auto; display: flex; gap: 18px; font-size: 14px; font-weight: 600; }
+.top nav a { text-decoration: none; color: var(--muted); }
+.btn { display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; padding: 11px 20px; font-weight: 600; font-size: 15px; text-decoration: none;
+  border: 1px solid var(--line); background: var(--card); }
+.btn-primary { background: var(--spruce); color: var(--spruce-ink); border-color: var(--spruce); }
+.eyebrow { font-size: 12px; letter-spacing: .14em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 44px; align-items: center; padding: 56px 0 36px; }
+.hero > * { min-width: 0; }
+.hero h1 { font-size: clamp(34px, 4.4vw, 50px); margin: 10px 0 16px; }
+.hero p.lead { font-size: 18px; color: var(--muted); margin: 0 0 22px; }
+.hero .ctas { display: flex; flex-wrap: wrap; gap: 10px; }
+.frame { border-radius: 16px; border: 1px solid var(--line); background: var(--card); padding: 10px; box-shadow: 0 18px 50px rgba(21,35,31,.12); }
+.frame img { display: block; width: 100%; height: auto; border-radius: 9px; }
+.nba { color: var(--apricot-ink); }
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 8px 0 52px; }
+.fact { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; min-width: 0; }
+.fact b { display: block; font-size: 15px; } .fact span { font-size: 13.5px; color: var(--muted); }
+section { padding: 30px 0; }
+section > .wrap > h2 { font-size: clamp(26px, 3vw, 32px); margin: 6px 0 10px; }
+section > .wrap > p.sub { color: var(--muted); max-width: 760px; margin: 0 0 24px; }
+.steps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; counter-reset: s; padding: 0; margin: 0; list-style: none; }
+.steps li { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; min-width: 0; counter-increment: s; }
+.steps li::before { content: counter(s); display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 99px; background: var(--spruce); color: var(--spruce-ink);
+  font-weight: 700; font-size: 14px; margin-bottom: 10px; }
+.steps h3 { font-size: 17px; margin-bottom: 6px; } .steps p { margin: 0; font-size: 14px; color: var(--muted); }
+.cap { display: inline-block; margin-top: 10px; font-size: 12px; font-weight: 600; padding: 3px 10px; border-radius: 99px; background: var(--sky-soft); color: var(--sky); }
+.shots { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+figure { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; min-width: 0; }
+figure img { display: block; width: 100%; height: auto; border-bottom: 1px solid var(--line); }
+figcaption { padding: 14px 16px; font-size: 14px; color: var(--muted); }
+figcaption b { color: var(--ink); display: block; font-size: 15px; margin-bottom: 2px; }
+.wide { grid-column: 1 / -1; }
+table { width: 100%; border-collapse: collapse; font-size: 14.5px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
+th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { background: var(--well); font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+tr:last-child td { border-bottom: 0; }
+.scroll { overflow-x: auto; position: relative; border-radius: 14px; }
+.two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; min-width: 0; }
+.card h3 { font-size: 19px; margin-bottom: 8px; }
+.card ul { margin: 0; padding-left: 20px; } .card li { margin: 4px 0; }
+pre { background: var(--well); border-radius: 10px; padding: 14px; overflow-x: auto; font-size: 13px; margin: 10px 0 0; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+.note { background: var(--apricot-soft); border-radius: 14px; padding: 16px 18px; font-size: 14.5px; }
+footer { border-top: 1px solid var(--line); margin-top: 40px; padding: 24px 0 40px; font-size: 13.5px; color: var(--muted); }
+@media (max-width: 900px) {
+  .hero { grid-template-columns: minmax(0, 1fr); padding-top: 34px; gap: 28px; }
+  .facts, .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .shots, .two { grid-template-columns: minmax(0, 1fr); }
+  .top nav a.hide-sm { display: none; }
+}
+@media (max-width: 480px) {
+  .facts, .steps { grid-template-columns: minmax(0, 1fr); }
+  .top nav { gap: 12px; font-size: 13px; }
+}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="./" aria-label="Customer 360 and Next Best Action">
+      <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true"><rect width="32" height="32" rx="16" fill="#0F4C45"/><circle cx="16" cy="16" r="9" fill="none" stroke="#F6F3EC" stroke-width="2"/><circle cx="16" cy="16" r="4" fill="#F6F3EC"/><path d="M22 10l5-5M22.5 5H27v4.5" fill="none" stroke="#F59E6C" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span><b>Customer 360</b><small>Next Best Action</small></span>
+    </a>
+    <nav aria-label="Page">
+      <a class="hide-sm" href="#how">How it works</a>
+      <a class="hide-sm" href="#screens">Screens</a>
+      <a href="https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action">GitHub</a>
+      <a href="try/">Try it</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <div class="wrap">
+    <div class="hero">
+      <div>
+        <div class="eyebrow">Banking · Sales · Snowflake example</div>
+        <h1>See every household whole, and know the <span class="nba">next best action</span> for each.</h1>
+        <p class="lead">A household's checking balance is falling, a spouse just put a home inspection on the card, and the marketing team has emailed the same card offer six times. Each fact sits in a different system. This example puts deposits, cards, loans, digital activity and service notes into one household view on Snowflake, scores churn and product propensity, and ranks the best eligible offer for every household, with the reason a banker can say out loud.</p>
+        <div class="ctas">
+          <a class="btn btn-primary" href="try/">Try it in your browser</a>
+          <a class="btn" href="https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action">Get the code</a>
+        </div>
+      </div>
+      <div class="frame"><img src="images/01-portfolio.png" width="1440" height="900" alt="Portfolio screen: 3,683 active households, $147.2M deposits down 3.3%, 7.9% attrition, 200 at-risk households, and four spotlight cards for attrition, hidden value, offer fatigue and an untargeted life event"></div>
+    </div>
+
+    <div class="facts" aria-label="At a glance">
+      <div class="fact"><b>No account needed</b><span>The hosted example runs on synthetic data in your browser.</span></div>
+      <div class="fact"><b>About 5 minutes to deploy</b><span>One SQL script builds everything in your Snowflake account.</span></div>
+      <div class="fact"><b>About 1.3 credits to set up</b><span>Mostly AI_CLASSIFY on 2,713 notes; XSMALL warehouse.</span></div>
+      <div class="fact"><b>Enterprise Edition</b><span>For Dynamic Data Masking. Cortex AI, Analyst and Agents in your region.</span></div>
+    </div>
+  </div>
+
+  <section id="how">
+    <div class="wrap">
+      <div class="eyebrow">How it works</div>
+      <h2>From scattered accounts to a ranked call list</h2>
+      <p class="sub">Every step below runs in Snowflake on the pack's synthetic data. The app reads it through two roles, so a relationship banker and a marketing analyst see the same households with different PII.</p>
+      <ol class="steps">
+        <li><h3>Roll up to the household</h3><p>Dynamic Tables join balances, categorized transactions, digital sessions and service notes into one row per household per month, with illustrative profit.</p><span class="cap">Dynamic Tables · AI_CLASSIFY</span></li>
+        <li><h3>Score churn and propensity</h3><p>A Feature Store feature view feeds two XGBoost models, churn and next product, logged to the Model Registry with SHAP drivers for every household.</p><span class="cap">Feature Store · Model Registry</span></li>
+        <li><h3>Pick the next best action</h3><p>SQL views apply each offer's eligibility rules and a fatigue rule, then rank the best eligible offer by expected value, with a plain-language reason.</p><span class="cap">SQL views over model scores</span></li>
+        <li><h3>Act and ask</h3><p>Bankers assign, suppress or export the queue, read an AI relationship summary, and ask campaign questions of an agent over a semantic view.</p><span class="cap">AI_COMPLETE · Cortex Agents</span></li>
+      </ol>
+    </div>
+  </section>
+
+  <section id="screens">
+    <div class="wrap">
+      <div class="eyebrow">The app</div>
+      <h2>Four screens, four stories in the data</h2>
+      <p class="sub">The synthetic bank has 4,000 households and four planted stories: a household moving money to an outside brokerage, a customer who looks unprofitable inside a top-decile household, a segment worn out by one offer, and a life event no campaign covers. Every screenshot is from the hosted example.</p>
+      <div class="shots">
+        <figure class="wide"><img src="images/02-household-whitfield.png" width="1440" height="900" loading="lazy" alt="Household view of the Whitfield household: deposits down 50% in three months, churn score 0.99 with SHAP drivers (deposit change, notes about moving money, outside-brokerage card spend), and an AI relationship summary labeled as a sample"><figcaption><b>Household view: a relationship about to leave</b>Balances by product from Dynamic Tables, a 0.99 churn score with SHAP drivers from the Model Registry's explain (Preview), service notes classified by AI_CLASSIFY, and a relationship summary written by AI_COMPLETE.</figcaption></figure>
+        <figure><img src="images/03-household-raman.png" width="1440" height="900" loading="lazy" alt="Household view of the Raman household: one member loses $133 a year at account level while the household earns $5,859 and sits in the top profit decile"><figcaption><b>Hidden value</b>One member costs more to serve than she earns at account level; the household is in the top profit decile. Profit comes from the CUSTOMER_PROFIT_MONTHLY Dynamic Table.</figcaption></figure>
+        <figure><img src="images/04-queue.png" width="1440" height="900" loading="lazy" alt="Next best action queue: households ranked by expected value with the offer, reason, channel and expected-value bar, and assign, suppress and export actions"><figcaption><b>Next best action queue</b>Each household's best eligible offer, ranked by propensity from the Model Registry times offer value. Eligibility and fatigue rules run in SQL views; actions write to a Snowflake table.</figcaption></figure>
+        <figure><img src="images/05-campaigns.png" width="1440" height="900" loading="lazy" alt="Campaign insight: offer fatigue card showing 1,120 premium card emails to Mass market under 35 with none accepted, a life-event card showing 9 households with no mortgage campaign, and a response heatmap by segment and offer"><figcaption><b>Campaign insight</b>Response and fatigue by segment and offer from twelve months of campaign touches. The striped cell is the segment that got the same card email up to six times.</figcaption></figure>
+        <figure><img src="images/06-ask-agent.png" width="1440" height="900" loading="lazy" alt="Ask about campaigns: the Cortex Agent, labeled as a sample response, answers which households with falling balances should get a CD offer: 53 eligible households, a weak CD fit, and the top of a results table"><figcaption><b>Ask the data</b>&ldquo;Which households with falling balances should get a CD offer?&rdquo; answered by a Cortex Agent using Cortex Analyst over the C360_SV semantic view. The app also shows the results table and the SQL Cortex Analyst generated.</figcaption></figure>
+        <figure><img src="images/07-household-marketing-masked.png" width="1440" height="900" loading="lazy" alt="Household view of the Okafor household as a marketing analyst: first names reduced to initials, email and phone masked, birth dates shown as years, and a mortgage pre-approval as the next best action"><figcaption><b>Same household, masked</b>Viewed as a marketing analyst, Dynamic Data Masking reduces names to initials and hides email, phone and birth date. The life event (new payroll, home-purchase spend) still drives a mortgage pre-approval.</figcaption></figure>
+        <figure><img src="images/08-portfolio-dark.png" width="1440" height="900" loading="lazy" alt="Portfolio screen in dark mode with the deposits trend chart, product penetration bars and attrition by segment"><figcaption><b>Portfolio, dark mode</b>Deposits by product, product penetration and attrition by segment, with at-risk counts from the churn model.</figcaption></figure>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="eyebrow">Under the hood</div>
+      <h2>Snowflake capabilities used</h2>
+      <p class="sub">Only what the pack runs and was tested with, in November 2026.</p>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Capability</th><th>What it does here</th></tr></thead>
+          <tbody>
+            <tr><td><a href="https://docs.snowflake.com/en/user-guide/dynamic-tables-about">Dynamic Tables</a></td><td>Household-month rollup of balances, spend, digital intent and AI-classified notes; customer and household profit</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/sql-reference/functions/ai_classify">Cortex AI_CLASSIFY</a></td><td>Classifies 2,713 service notes by intent at setup; the counts become model features</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/developer-guide/snowflake-ml/feature-store/overview">Snowflake ML Feature Store</a></td><td>Household entity and a feature view with 3-month windows; point-in-time training set</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/overview">Snowflake ML Model Registry</a></td><td>Churn and next-product XGBoost models; batch scoring, and live re-scoring of one household from the app</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/developer-guide/snowflake-ml/model-registry/model-explainability">Model explainability</a> (Preview)</td><td>Top three SHAP churn drivers per household</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/sql-reference/functions/ai_complete">Cortex AI_COMPLETE</a></td><td>Relationship summary from the household data the current role can see</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/user-guide/security-column-ddm-intro">Dynamic Data Masking</a></td><td>Names, email, phone and date of birth masked for the marketing role</td></tr>
+            <tr><td><a href="https://docs.snowflake.com/en/user-guide/views-semantic/overview">Semantic views</a> and <a href="https://docs.snowflake.com/en/user-guide/snowflake-cortex/cortex-agents">Cortex Agents</a></td><td>Campaign questions answered with Cortex Analyst over households, touches and offer candidates</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap two">
+      <div class="card">
+        <h3>Run it</h3>
+        <ul>
+          <li><a href="try/">Try the hosted example</a>: Sample mode on synthetic data, AI answers labeled as samples.</li>
+          <li>Locally: <code>npm ci && npm run dev</code>, no account needed.</li>
+          <li>On your account: run <code>sql/setup.sql</code> as ACCOUNTADMIN, add a key pair to <code>.env.local</code>, and switch to Live.</li>
+        </ul>
+        <pre><code>git clone https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action.git
+cd sfguide-customer-360-next-best-action
+npm ci && npm run dev</code></pre>
+        <p style="font-size:14px;color:var(--muted)">Step-by-step instructions, the object list, measured cost and known limitations are in the <a href="https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action#readme">README</a>. Architecture, KPI formulas and a phased build-with-Cortex-Code walkthrough are in the <a href="https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action/blob/main/BUILD-GUIDE.md">build guide</a>.</p>
+      </div>
+      <div class="card">
+        <h3>Make it yours with Cortex Code</h3>
+        <ul>
+          <li>&ldquo;Map my core banking and CRM tables to this household model, and show which columns feed the churn features.&rdquo;</li>
+          <li>&ldquo;Retrain the propensity model on my product list and compare lift against the current version.&rdquo;</li>
+          <li>&ldquo;Add my offer eligibility rules and rebuild the queue.&rdquo;</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="note" role="note"><b>Synthetic data, illustrative logic.</b> Every household, customer and number in this example is generated. Scores come from models trained on planted patterns, and results such as &ldquo;none of 1,120 emails accepted&rdquo; hold only on this synthetic data set. Offer eligibility and fair-lending review are the bank's responsibility. This isn't production software or credit, marketing, legal or regulatory advice, and it isn't an official Snowflake product or supported by Snowflake Support.</div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">Customer 360 and Next Best Action · Apache 2.0 · <a href="https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action">Source on GitHub</a> · Owner: Oz Oral · Last reviewed: November 2026 · Fonts: Literata and Onest (SIL Open Font License, <a href="fonts/OFL.txt">license</a>)</div>
+</footer>
+</body>
+</html>

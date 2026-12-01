@@ -4,7 +4,8 @@
 -- fair-lending review: offer eligibility and fair-lending review stay with the bank.
 -- ============================================================================
 -- Run top to bottom in a Snowsight SQL worksheet. No edits or find-and-replace.
--- Measured run time and cost are in the README ("Expected cost and time").
+-- Measured on XSMALL (November 2026): 4.5 minutes, about 0.1 warehouse credits plus about
+-- 1.2 AI credits for AI_CLASSIFY over 2,713 service notes. Details: README "Expected cost and time".
 --
 -- Requires: ACCOUNTADMIN (or USERADMIN + SECURITYADMIN + SYSADMIN) to create the
 -- roles, warehouse and database. Enterprise Edition for Dynamic Data Masking.
@@ -428,15 +429,15 @@ SELECT 'I' || LPAD(ROW_NUMBER() OVER (ORDER BY p.N, p.M, p.K), 6, '0') AS INTERA
 FROM picks p JOIN tpl t ON t.INTENT = p.INTENT AND t.V = FLOOR(C360_U(p.N * 100 + p.K, 128) * 3)
 WHERE p.M BETWEEN 1 AND 12;
 
--- Planted notes for the four stories.
+-- Planted notes for the four stories. Notes are free text and are not masked, so they never contain names.
 INSERT INTO SERVICE_INTERACTIONS
 SELECT * FROM VALUES
-  ('I900001', 'C004171', 'H00417', '2026-09-24'::DATE, 'Phone', 'Daniel asked for the wire cutoff time to move about $50,000 to his account at an outside brokerage. Said our savings rate is not competitive and he is consolidating investments there.', 'Moving money to another institution'),
-  ('I900002', 'C004172', 'H00417', '2026-11-06'::DATE, 'Branch', 'Renee asked whether closing the joint savings account would affect the checking account fee waiver.', 'Moving money to another institution'),
-  ('I900003', 'C012082', 'H01208', '2026-06-11'::DATE, 'Branch', 'Priya deposited cash and asked for a printed statement; prefers the branch to the app.', 'General servicing'),
-  ('I900004', 'C012082', 'H01208', '2026-08-19'::DATE, 'Branch', 'Priya visited to order checks and asked about mobile deposit limits.', 'General servicing'),
-  ('I900005', 'C012082', 'H01208', '2026-10-27'::DATE, 'Phone', 'Priya asked why a monthly maintenance fee was charged on her checking account; fee refunded once.', 'Fee complaint'),
-  ('I900006', 'C031501', 'H03150', '2026-11-18'::DATE, 'Chat', 'Chidi said he started a new job last month and they are house hunting; asked how long mortgage pre-approval takes.', 'Home purchase or mortgage question');
+  ('I900001', 'C004171', 'H00417', '2026-09-24'::DATE, 'Phone', 'Primary customer asked for the wire cutoff time to move about $50,000 to an account at an outside brokerage. Said our savings rate is not competitive and they are consolidating investments there.', 'Moving money to another institution'),
+  ('I900002', 'C004172', 'H00417', '2026-11-06'::DATE, 'Branch', 'Joint owner asked whether closing the joint savings account would affect the checking account fee waiver.', 'Moving money to another institution'),
+  ('I900003', 'C012082', 'H01208', '2026-06-11'::DATE, 'Branch', 'Customer deposited cash and asked for a printed statement; prefers the branch to the app.', 'General servicing'),
+  ('I900004', 'C012082', 'H01208', '2026-08-19'::DATE, 'Branch', 'Customer visited to order checks and asked about mobile deposit limits.', 'General servicing'),
+  ('I900005', 'C012082', 'H01208', '2026-10-27'::DATE, 'Phone', 'Customer asked why a monthly maintenance fee was charged on the checking account; fee refunded once.', 'Fee complaint'),
+  ('I900006', 'C031501', 'H03150', '2026-11-18'::DATE, 'Chat', 'Customer said they started a new job last month and are house hunting; asked how long mortgage pre-approval takes.', 'Home purchase or mortgage question');
 
 -- --------------------------------------------------------------------------
 -- 3. AI_CLASSIFY: intent of every service note (one call per note, about 2,000 notes)

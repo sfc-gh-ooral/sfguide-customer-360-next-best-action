@@ -58,9 +58,9 @@ function ModeSwitch() {
     <>
       <div className="seg" role="radiogroup" aria-label="Data source">
         <button role="radio" aria-checked={!live} onClick={() => choose('sample')} title="Bundled synthetic data; AI answers are captured samples">
-          <FlaskConical className="w-3.5 h-3.5" aria-hidden />Sample</button>
+          <FlaskConical className="w-3.5 h-3.5 hidden sm:inline" aria-hidden />Sample</button>
         <button role="radio" aria-checked={live} onClick={() => choose('live')} title={configured ? 'Data, models and AI from your Snowflake account' : 'Needs a Snowflake connection'}>
-          {live ? <span className="live-dot" aria-hidden /> : <Database className="w-3.5 h-3.5" aria-hidden />}Live</button>
+          {live ? <span className="live-dot" aria-hidden /> : <Database className="w-3.5 h-3.5 hidden sm:inline" aria-hidden />}Live</button>
       </div>
       {help && (
         <div className="fixed inset-0 z-50 grid place-items-center p-4" style={{ background: 'rgba(10,20,18,.55)' }} onClick={() => setHelp(false)}>
@@ -113,7 +113,7 @@ export function PolicyNote() {
   return (
     <div className="flex flex-wrap items-center gap-2 text-[12px]">
       <span className="chip chip-spruce"><ShieldCheck className="w-3.5 h-3.5" aria-hidden />Viewing as {ROLES[role].label} · {ROLES[role].role}</span>
-      <span className="chip">Dynamic Data Masking: {ROLES[role].note.toLowerCase()}</span>
+      <span className="chip">Dynamic Data Masking: {ROLES[role].policy}</span>
       {mode === 'sample' && <span className="chip chip-nba">Sample mode: data and AI answers captured from a Live run</span>}
     </div>
   );
@@ -138,7 +138,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-screen flex flex-col">
       <header className="sticky top-0 z-40 border-b" style={{ background: 'var(--card)', borderColor: 'var(--line)' }}>
-        <div className="mx-auto max-w-[1240px] px-4 md:px-6 flex items-center gap-4 lg:gap-8 h-[60px]">
+        <div className="mx-auto max-w-[1240px] px-4 md:px-6 flex items-center gap-3 lg:gap-8 h-[60px]">
           <Link href="/" className="flex items-center gap-2.5 shrink-0" aria-label="Customer 360 and Next Best Action, Portfolio">
             <Mark />
             <span className="leading-tight">
@@ -149,7 +149,7 @@ export function Shell({ children }: { children: ReactNode }) {
           <nav className="hidden lg:flex items-center gap-6 self-stretch" aria-label="Main">
             {NAV.map((n) => <Link key={n.href} href={n.href} className="tab" aria-current={active(n.href) ? 'page' : undefined}>{n.label}</Link>)}
           </nav>
-          <div className="ml-auto flex items-center gap-2"><div className="hidden md:block"><RoleSwitch /></div><ModeSwitch /><ThemeToggle /></div>
+          <div className="ml-auto flex items-center gap-1.5 sm:gap-2"><div className="hidden md:block"><RoleSwitch /></div><ModeSwitch /><ThemeToggle /></div>
         </div>
         <div className="lg:hidden border-t overflow-x-auto" style={{ borderColor: 'var(--line)' }}>
           <nav className="flex items-center gap-5 px-4 min-w-max" aria-label="Main">

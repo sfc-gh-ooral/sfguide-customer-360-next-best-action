@@ -1,0 +1,4 @@
+:HL["/sfguide-customer-360-next-best-action/try/_next/static/chunks/2lhvkaih2oo93.css","style"]
+:HL["/sfguide-customer-360-next-best-action/try/_next/static/media/20a72cd0c9704d06-s.p.2tsx5t9nbv7d6.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+:HL["/sfguide-customer-360-next-best-action/try/_next/static/media/8800dfc60902df36-s.p.2sla2yow9-9p_.woff2","font",{"crossOrigin":"","type":"font/woff2"}]
+0:{"tree":{"name":"","param":null,"prefetchHints":4176,"slots":{"children":{"name":"queue","param":null,"prefetchHints":4192,"slots":{"children":{"name":"__PAGE__","param":null,"prefetchHints":4256,"slots":null}}}}},"staleTime":300,"buildId":"X-rK8UlmhT5Veco-cILtw"}

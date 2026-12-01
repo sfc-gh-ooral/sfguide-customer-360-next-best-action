@@ -14,16 +14,25 @@ mkdirSync('docs/catalog', { recursive: true });
 const shots = [
   { name: '01-portfolio', path: '/', card: 1 },
   { name: '02-household-whitfield', path: '/household/?id=H00417', card: 2, action: async (p) => {
-      await p.getByRole('button', { name: 'Write summary' }).click(); await p.waitForTimeout(9500); await p.getByText('Relationships').first().scrollIntoViewIfNeeded(); } },
+      await p.getByRole('button', { name: 'Write summary' }).click(); await p.waitForTimeout(9500); await scrollTo(p, 'Churn and propensity'); } },
   { name: '03-household-raman', path: '/household/?id=H01208', card: 3 },
   { name: '04-queue', path: '/queue/', card: 4 },
   { name: '05-campaigns', path: '/campaigns/', card: 5 },
   { name: '06-ask-agent', path: '/campaigns/', card: 6, action: async (p) => {
       await p.getByRole('button', { name: 'Which households with falling balances should get a CD offer?' }).click(); await p.waitForTimeout(9500);
-      await p.getByText('Ask about campaigns').scrollIntoViewIfNeeded(); await p.mouse.wheel(0, -80); } },
+      await scrollTo(p, 'Ask about campaigns'); } },
   { name: '07-household-marketing-masked', path: '/household/?id=H03150', role: 'marketing', card: 7 },
   { name: '08-portfolio-dark', path: '/', dark: true },
 ];
+
+// Scrolls so the card with this heading sits just under the sticky header.
+async function scrollTo(p, heading) {
+  await p.evaluate((h) => {
+    const el = [...document.querySelectorAll('h2')].find((e) => e.textContent?.trim() === h)?.closest('section');
+    if (el) window.scrollTo(0, el.getBoundingClientRect().top + window.scrollY - 76);
+  }, heading);
+  await p.waitForTimeout(600);
+}
 
 const browser = await chromium.launch();
 for (const s of shots) {
