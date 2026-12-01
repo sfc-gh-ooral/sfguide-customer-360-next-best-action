@@ -12,7 +12,7 @@ As-of date: **2026-11-30**. Months 1 to 12 are December 2025 to November 2026.
 | Table | Rows | What it holds |
 |---|---|---|
 | `HOUSEHOLDS` | 4,000 | Segment (Mass market, Mass affluent, Affluent, Small business owner), marketing segment (segment and age band), region, tenure |
-| `CUSTOMERS` | 6,984 | One to three members per household. Names come from short first and last name lists. Emails (`client.<random>@example.com`) and phones (fictional 555-01xx range) are random on each run and not derived from the name or household ID, so the marketing role can't rebuild them from fields it can see |
+| `CUSTOMERS` | 6,984 | One to three members per household. Names come from short first and last name lists. Emails (`client.<10 digits>@example.com`) and phones (fictional 555-01xx range) come from the seeded generator with a separate salt and keys, so they're the same every run but not built from the name or household ID, so the marketing role can't rebuild them from fields it can see |
 | `ACCOUNTS` | 12,237 | Checking, savings, CD, card, mortgage and auto loan, with open and close dates |
 | `BALANCES_MONTHLY` | 140,057 | Month-end balance per account |
 | `TRANSACTIONS` | 319,631 | Categorized payroll, spend and signal transactions on each household's primary checking and card |
@@ -41,4 +41,4 @@ Stories 1 and 4 also exist as cohorts produced by the same rules: 21 mass-afflue
 
 ## Determinism
 
-Two setup runs from a clean account produced identical households, accounts, balances, transactions, touches and notes. Retraining on the same data gives identical scores (`HASH_AGG` of `ML.HOUSEHOLD_SCORES` matched). The one source of run-to-run variation is `AI_CLASSIFY`: if it labels a few notes differently, the AI-derived note features change and scores can move by a few hundredths of a percentage point. That can reorder the long tail of the queue. The planted stories don't change. Emails and phone numbers are drawn at random on each run (see the `CUSTOMERS` row above); nothing reads them except the masked contact fields.
+Two setup runs from a clean account produced identical households, accounts, balances, transactions, touches and notes. Retraining on the same data gives identical scores (`HASH_AGG` of `ML.HOUSEHOLD_SCORES` matched). The one source of run-to-run variation is `AI_CLASSIFY`: if it labels a few notes differently, the AI-derived note features change and scores can move by a few hundredths of a percentage point. That can reorder the long tail of the queue. The planted stories don't change.

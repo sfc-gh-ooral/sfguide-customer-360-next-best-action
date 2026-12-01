@@ -173,10 +173,12 @@ SELECT 'C' || LPAD(m.N * 10 + m.MEMBER, 6, '0') AS CUSTOMER_ID, 'H' || LPAD(m.N,
   IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE + IFF(m.MEMBER = 2, -3 + FLOOR(C360_U(m.N, 19) * 6), -m.AGE + 18 + FLOOR(C360_U(m.N, 20) * 6)))) AS AGE,
   DATEADD(DAY, -FLOOR(C360_U(m.N * 10 + m.MEMBER, 21) * 360),
           DATEADD(YEAR, -IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE - 3)), '2026-11-30'::DATE)) AS DATE_OF_BIRTH,
-  -- Email and phone are random, not derived from the name or household ID, so a role that sees those
-  -- fields can't rebuild what masking hides. 555-0100..0199 is reserved for fiction.
-  'client.' || LOWER(LEFT(REPLACE(UUID_STRING(), '-', ''), 10)) || '@example.com' AS EMAIL,
-  '(' || UNIFORM(201, 900, RANDOM()) || ') 555-01' || LPAD(UNIFORM(0, 99, RANDOM()), 2, '0') AS PHONE
+  -- Email and phone are seeded but not built from the name or household ID: a salted member number goes
+  -- through C360_U with keys used nowhere else, so a role that sees those fields can't read them back
+  -- to a household. 555-0100..0199 is reserved for fiction.
+  'client.' || LPAD(FLOOR(C360_U((m.N * 10 + m.MEMBER) * 7 + 90001, 900) * 1e10)::NUMBER, 10, '0') || '@example.com' AS EMAIL,
+  '(' || (201 + FLOOR(C360_U((m.N * 10 + m.MEMBER) * 7 + 90001, 901) * 700)::INT) || ') 555-01'
+      || LPAD(FLOOR(C360_U((m.N * 10 + m.MEMBER) * 7 + 90001, 902) * 100)::INT, 2, '0') AS PHONE
 FROM mem m JOIN HOUSEHOLDS hh ON hh.HOUSEHOLD_ID = 'H' || LPAD(m.N, 5, '0');
 
 -- One account per product per household; savings and CD belong to the second member in half of the
