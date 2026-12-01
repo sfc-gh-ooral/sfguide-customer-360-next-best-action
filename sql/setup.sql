@@ -173,7 +173,7 @@ SELECT 'C' || LPAD(m.N * 10 + m.MEMBER, 6, '0') AS CUSTOMER_ID, 'H' || LPAD(m.N,
   DATEADD(DAY, -FLOOR(C360_U(m.N * 10 + m.MEMBER, 21) * 360),
           DATEADD(YEAR, -IFF(m.MEMBER = 1, m.AGE, GREATEST(19, m.AGE - 3)), '2026-11-30'::DATE)) AS DATE_OF_BIRTH,
   LOWER(LEFT(FIRST_NAME, 1) || '.' || hh.FAMILY_NAME) || m.N || '@example.com' AS EMAIL,
-  '(555) 01' || LPAD(MOD(m.N * 7 + m.MEMBER, 100), 2, '0') || '-' || LPAD(MOD(m.N * 13 + m.MEMBER * 7, 10000), 4, '0') AS PHONE
+  '(' || (201 + MOD(m.N, 700)) || ') 555-01' || LPAD(MOD(m.N * 7 + m.MEMBER, 100), 2, '0') AS PHONE  -- 555-0100..0199 is reserved for fiction
 FROM mem m JOIN HOUSEHOLDS hh ON hh.HOUSEHOLD_ID = 'H' || LPAD(m.N, 5, '0');
 
 -- One account per product per household; savings and CD belong to the second member in half of the
@@ -679,3 +679,293 @@ def run(session):
 $$;
 
 CALL TRAIN_MODELS();
+
+-- --------------------------------------------------------------------------
+-- 6. Batch scoring with the registered models, and SHAP churn drivers from
+--    explain (Preview). Scores every active household at 2026-11-30.
+-- --------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS HOUSEHOLD_SCORES (HOUSEHOLD_ID STRING, CHURN_SCORE FLOAT, P_CD FLOAT, P_SAVINGS FLOAT, P_CARD FLOAT,
+  P_AUTO FLOAT, P_MORTGAGE FLOAT, CHURN_DRIVERS VARIANT, MODEL_VERSIONS STRING, SCORED_AT TIMESTAMP_NTZ);
+
+CREATE OR REPLACE PROCEDURE SCORE_HOUSEHOLDS()
+RETURNS VARIANT
+LANGUAGE PYTHON
+RUNTIME_VERSION = '3.11'
+PACKAGES = ('snowflake-snowpark-python', 'snowflake-ml-python', 'pandas', 'numpy')
+HANDLER = 'run'
+COMMENT = 'Scores active households with CHURN_MODEL and PROPENSITY_MODEL and stores the top three SHAP churn drivers'
+AS
+$$
+import json, pandas as pd
+from snowflake.ml.registry import Registry
+
+DB = 'CUSTOMER_360_NBA'
+
+def run(session):
+    feats = session.sql(f"""
+        SELECT * FROM {DB}.FEATURES."HOUSEHOLD_SIGNALS$1" WHERE MONTH_END = '2026-11-30' AND DEPOSITS > 0
+        ORDER BY HOUSEHOLD_ID""").to_pandas()
+    reg = Registry(session=session, database_name=DB, schema_name='ML')
+    churn = reg.get_model('CHURN_MODEL').version('V1')
+    prop = reg.get_model('PROPENSITY_MODEL').version('V1')
+    cols = [f.name for f in churn.show_functions()[0]['signature'].inputs]
+    x = feats[cols].astype('float64').fillna(0.0).reset_index(drop=True)
+    pc = churn.run(x, function_name='predict_proba')
+    pp = prop.run(x, function_name='predict_proba')
+    shap = churn.run(x, function_name='explain')
+    drivers = []
+    for i in range(len(x)):
+        contrib = sorted([(c, float(x.iloc[i][c]), float(shap.iloc[i][f'{c}_explanation'])) for c in cols], key=lambda r: -r[2])[:3]
+        drivers.append(json.dumps([{'feature': f, 'value': round(v, 4), 'contribution': round(s, 4)} for f, v, s in contrib if s > 0]))
+    out = pd.DataFrame({'HOUSEHOLD_ID': feats.HOUSEHOLD_ID.values, 'CHURN_SCORE': pc['output_feature_1'].values,
+                        'P_CD': pp['output_feature_1'].values, 'P_SAVINGS': pp['output_feature_2'].values, 'P_CARD': pp['output_feature_3'].values,
+                        'P_AUTO': pp['output_feature_4'].values, 'P_MORTGAGE': pp['output_feature_5'].values, 'CHURN_DRIVERS': drivers})
+    session.write_pandas(out, 'SCORES_STAGE', database=DB, schema='ML', auto_create_table=True, overwrite=True)
+    session.sql(f'TRUNCATE TABLE {DB}.ML.HOUSEHOLD_SCORES').collect()
+    session.sql(f"""INSERT INTO {DB}.ML.HOUSEHOLD_SCORES
+        SELECT HOUSEHOLD_ID, ROUND(CHURN_SCORE, 4), ROUND(P_CD, 4), ROUND(P_SAVINGS, 4), ROUND(P_CARD, 4), ROUND(P_AUTO, 4), ROUND(P_MORTGAGE, 4),
+               PARSE_JSON(CHURN_DRIVERS), 'CHURN_MODEL V1, PROPENSITY_MODEL V1', SYSDATE()
+        FROM {DB}.ML.SCORES_STAGE""").collect()
+    session.sql(f'DROP TABLE IF EXISTS {DB}.ML.SCORES_STAGE').collect()
+    return {'scored': int(len(out))}
+$$;
+
+CALL SCORE_HOUSEHOLDS();
+
+-- --------------------------------------------------------------------------
+-- 7. App layer: household 360 view, offer eligibility, next best action queue
+-- --------------------------------------------------------------------------
+USE SCHEMA CUSTOMER_360_NBA.APP;
+
+CREATE TABLE IF NOT EXISTS NBA_ACTIONS (HOUSEHOLD_ID STRING, OFFER_ID STRING, ACTION STRING, ASSIGNEE STRING, NOTE STRING,
+  ACTED_BY STRING, ACTED_AT TIMESTAMP_NTZ DEFAULT SYSDATE());
+
+-- Current state of every household (as of 2026-11-30), with 12-month profit and its decile.
+CREATE OR REPLACE VIEW V_HOUSEHOLD_CURRENT AS
+WITH prof AS (
+  SELECT HOUSEHOLD_ID, SUM(PROFIT) AS PROFIT_12M FROM CUSTOMER_360_NBA.FEATURES.CUSTOMER_PROFIT_MONTHLY GROUP BY ALL),
+cur AS (SELECT * FROM CUSTOMER_360_NBA.FEATURES."HOUSEHOLD_SIGNALS$1" WHERE MONTH_END = '2026-11-30'),
+left_hh AS (
+  SELECT HOUSEHOLD_ID, MAX(CLOSE_DATE) AS CLOSED_ON FROM CUSTOMER_360_NBA.RAW.ACCOUNTS WHERE CLOSE_DATE IS NOT NULL GROUP BY ALL)
+SELECT h.HOUSEHOLD_ID, 'The ' || h.FAMILY_NAME || ' household' AS HOUSEHOLD_NAME, h.FAMILY_NAME, h.SEGMENT, h.MARKETING_SEGMENT, h.REGION,
+  h.TENURE_YEARS, h.MEMBERS,
+  IFF(l.CLOSED_ON IS NOT NULL, 'Attrited', 'Active') AS STATUS, l.CLOSED_ON,
+  COALESCE(cur.DEPOSITS, 0) AS DEPOSITS, COALESCE(cur.LOANS, 0) AS LOANS, COALESCE(cur.CARD_BALANCE, 0) AS CARD_BALANCE,
+  COALESCE(cur.PRODUCTS, 0) AS PRODUCTS, cur.HAS_SAVINGS, cur.HAS_CD, cur.HAS_CARD, cur.HAS_MORTGAGE, cur.HAS_AUTO,
+  ROUND(cur.DEPOSIT_CHANGE_3M, 4) AS DEPOSIT_CHANGE_3M, cur.DEPOSIT_DECLINES_3M,
+  COALESCE(cur.DEPOSIT_DECLINES_3M, 0) = 3 AS BALANCES_FALLING,
+  cur.OUTSIDE_BROKERAGE_3M, cur.HOME_PURCHASE_3M, cur.NEW_PAYROLL_3M, cur.CD_RATE_VIEWS_2M, cur.MORTGAGE_RATE_VIEWS_2M,
+  cur.MOVING_MONEY_NOTES_3M, cur.SESSIONS_3M,
+  ROUND(p.PROFIT_12M, 0) AS PROFIT_12M, NTILE(10) OVER (ORDER BY p.PROFIT_12M) AS PROFIT_DECILE,
+  s.CHURN_SCORE, s.P_CD, s.P_SAVINGS, s.P_CARD, s.P_AUTO, s.P_MORTGAGE, s.CHURN_DRIVERS
+FROM CUSTOMER_360_NBA.RAW.HOUSEHOLDS h
+LEFT JOIN cur ON cur.HOUSEHOLD_ID = h.HOUSEHOLD_ID
+LEFT JOIN prof p ON p.HOUSEHOLD_ID = h.HOUSEHOLD_ID
+LEFT JOIN left_hh l ON l.HOUSEHOLD_ID = h.HOUSEHOLD_ID
+LEFT JOIN CUSTOMER_360_NBA.ML.HOUSEHOLD_SCORES s ON s.HOUSEHOLD_ID = h.HOUSEHOLD_ID;
+
+-- Every household-offer pair with each eligibility rule evaluated, the expected value and a reason.
+-- Expected value = 2-month propensity x the offer's annual value. For the retention review it is
+-- churn score x 35% save rate x the household's 12-month profit.
+CREATE OR REPLACE VIEW V_OFFER_CANDIDATES AS
+WITH unanswered AS (
+  SELECT HOUSEHOLD_ID, OFFER_ID, COUNT(*) AS TOUCHES_6M, COUNT_IF(RESPONSE IN ('Clicked', 'Accepted')) AS RESPONSES_6M
+  FROM CUSTOMER_360_NBA.RAW.CAMPAIGN_TOUCHES WHERE SENT_DATE > '2026-05-31' GROUP BY ALL),
+pairs AS (
+  SELECT h.*, o.OFFER_ID, o.OFFER_NAME, o.PRODUCT, o.ANNUAL_VALUE, o.DEFAULT_CHANNEL, o.MIN_DEPOSITS, o.MAX_UNANSWERED_TOUCHES,
+    COALESCE(u.TOUCHES_6M, 0) AS TOUCHES_6M, COALESCE(u.RESPONSES_6M, 0) AS RESPONSES_6M,
+    ARRAY_CONTAINS(h.SEGMENT::VARIANT, o.ELIGIBLE_SEGMENTS) AS SEGMENT_OK,
+    h.DEPOSITS >= o.MIN_DEPOSITS AS DEPOSITS_OK,
+    CASE o.EXCLUDE_IF_HOLDING WHEN 'CD' THEN h.HAS_CD WHEN 'SAVINGS' THEN h.HAS_SAVINGS WHEN 'CARD' THEN h.HAS_CARD
+      WHEN 'MORTGAGE' THEN h.HAS_MORTGAGE WHEN 'AUTO' THEN h.HAS_AUTO ELSE 0 END = 0 AS NOT_HELD,
+    NOT (COALESCE(u.TOUCHES_6M, 0) - COALESCE(u.RESPONSES_6M, 0) >= o.MAX_UNANSWERED_TOUCHES AND COALESCE(u.RESPONSES_6M, 0) = 0) AS NOT_FATIGUED,
+    CASE o.PRODUCT WHEN 'CD' THEN h.P_CD WHEN 'SAVINGS' THEN h.P_SAVINGS WHEN 'CARD' THEN h.P_CARD WHEN 'AUTO' THEN h.P_AUTO
+      WHEN 'MORTGAGE' THEN h.P_MORTGAGE ELSE h.CHURN_SCORE * 0.35 END AS PROPENSITY
+  FROM V_HOUSEHOLD_CURRENT h CROSS JOIN CUSTOMER_360_NBA.RAW.OFFERS o
+  LEFT JOIN unanswered u ON u.HOUSEHOLD_ID = h.HOUSEHOLD_ID AND u.OFFER_ID = o.OFFER_ID
+  WHERE h.STATUS = 'Active' AND h.CHURN_SCORE IS NOT NULL)
+SELECT HOUSEHOLD_ID, HOUSEHOLD_NAME, SEGMENT, MARKETING_SEGMENT, DEPOSITS, CHURN_SCORE, PROFIT_12M, PROFIT_DECILE,
+  OFFER_ID, OFFER_NAME, PRODUCT, DEFAULT_CHANNEL AS CHANNEL, TOUCHES_6M, RESPONSES_6M,
+  SEGMENT_OK, DEPOSITS_OK, NOT_HELD, NOT_FATIGUED, SEGMENT_OK AND DEPOSITS_OK AND NOT_HELD AND NOT_FATIGUED AS ELIGIBLE,
+  ROUND(PROPENSITY, 4) AS PROPENSITY,
+  ROUND(PROPENSITY * IFF(PRODUCT = 'RETENTION', GREATEST(PROFIT_12M, 0), ANNUAL_VALUE), 2) AS EXPECTED_VALUE,
+  CASE PRODUCT
+    WHEN 'RETENTION' THEN 'Deposits ' || IFF(DEPOSIT_CHANGE_3M < 0, 'down ' || TO_VARCHAR(ROUND(-100 * DEPOSIT_CHANGE_3M)) || '%', 'flat') || ' in 3 months'
+      || IFF(OUTSIDE_BROKERAGE_3M > 0, '; $' || TRIM(TO_VARCHAR(ROUND(OUTSIDE_BROKERAGE_3M), '999,999')) || ' card spend at an outside brokerage', '')
+      || IFF(MOVING_MONEY_NOTES_3M > 0, '; asked about moving money', '')
+    WHEN 'MORTGAGE' THEN IFF(NEW_PAYROLL_3M > 0 OR HOME_PURCHASE_3M > 0, 'Life event: '
+      || IFF(NEW_PAYROLL_3M > 0, 'new payroll deposit', '') || IFF(NEW_PAYROLL_3M > 0 AND HOME_PURCHASE_3M > 0, ' and ', '')
+      || IFF(HOME_PURCHASE_3M > 0, '$' || TRIM(TO_VARCHAR(ROUND(HOME_PURCHASE_3M), '999,999')) || ' home-purchase spend', ''), 'Model propensity')
+    WHEN 'CD' THEN IFF(CD_RATE_VIEWS_2M > 0, 'Viewed CD rates ' || CD_RATE_VIEWS_2M::INT || ' times; ', '') || '$' || TRIM(TO_VARCHAR(ROUND(DEPOSITS), '9,999,999')) || ' in deposits'
+    ELSE 'Model propensity' END AS REASON
+FROM pairs;
+
+-- Best eligible offer per household, ranked by expected value. Suppressed households drop out.
+CREATE OR REPLACE VIEW V_NBA_QUEUE AS
+WITH latest AS (
+  SELECT HOUSEHOLD_ID, ACTION, ASSIGNEE, ACTED_AT FROM NBA_ACTIONS
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY HOUSEHOLD_ID ORDER BY ACTED_AT DESC) = 1),
+best AS (
+  SELECT c.*, l.ACTION AS LAST_ACTION, l.ASSIGNEE, l.ACTED_AT
+  FROM V_OFFER_CANDIDATES c LEFT JOIN latest l ON l.HOUSEHOLD_ID = c.HOUSEHOLD_ID
+  WHERE c.ELIGIBLE AND COALESCE(l.ACTION, '') <> 'Suppressed'
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY c.HOUSEHOLD_ID ORDER BY c.EXPECTED_VALUE DESC, c.OFFER_ID) = 1)
+SELECT best.*, ROW_NUMBER() OVER (ORDER BY EXPECTED_VALUE DESC, HOUSEHOLD_ID) AS QUEUE_RANK FROM best;
+
+-- Latest feature row per household, so the app roles can re-score one household live without
+-- access to the FEATURES schema.
+CREATE OR REPLACE VIEW V_LATEST_SIGNALS AS
+SELECT * FROM CUSTOMER_360_NBA.FEATURES."HOUSEHOLD_SIGNALS$1" WHERE MONTH_END = '2026-11-30';
+
+-- Campaign touches with the household's segment, for response and fatigue analysis.
+CREATE OR REPLACE VIEW V_CAMPAIGN_TOUCHES AS
+SELECT t.TOUCH_ID, t.HOUSEHOLD_ID, t.CAMPAIGN_ID, t.CAMPAIGN_NAME, t.OFFER_ID, o.OFFER_NAME, o.PRODUCT, t.CHANNEL, t.SENT_DATE,
+  t.RESPONSE, IFF(t.RESPONSE IN ('Clicked', 'Accepted'), 1, 0) AS RESPONDED, IFF(t.RESPONSE = 'Accepted', 1, 0) AS ACCEPTED,
+  h.SEGMENT, h.MARKETING_SEGMENT
+FROM CUSTOMER_360_NBA.RAW.CAMPAIGN_TOUCHES t
+JOIN CUSTOMER_360_NBA.RAW.OFFERS o ON o.OFFER_ID = t.OFFER_ID
+JOIN CUSTOMER_360_NBA.RAW.HOUSEHOLDS h ON h.HOUSEHOLD_ID = t.HOUSEHOLD_ID;
+
+-- Customers with PII. Masking policies (section 8) decide what each role sees.
+CREATE OR REPLACE VIEW V_CUSTOMERS AS
+SELECT c.CUSTOMER_ID, c.HOUSEHOLD_ID, c.IS_PRIMARY, c.FIRST_NAME, c.LAST_NAME, c.AGE, c.DATE_OF_BIRTH, c.EMAIL, c.PHONE,
+  ROUND(SUM(p.PROFIT), 0) AS PROFIT_12M
+FROM CUSTOMER_360_NBA.RAW.CUSTOMERS c
+LEFT JOIN CUSTOMER_360_NBA.FEATURES.CUSTOMER_PROFIT_MONTHLY p ON p.CUSTOMER_ID = c.CUSTOMER_ID
+GROUP BY ALL;
+
+-- --------------------------------------------------------------------------
+-- 8. Dynamic Data Masking: marketing analysts see no direct identifiers
+-- --------------------------------------------------------------------------
+USE SCHEMA CUSTOMER_360_NBA.RAW;
+CREATE OR REPLACE MASKING POLICY PII_TEXT_MASK AS (val STRING) RETURNS STRING ->
+  CASE WHEN IS_ROLE_IN_SESSION('C360_BANKER_ROLE') THEN val ELSE '••••••' END
+  COMMENT = 'Email and phone: visible to relationship bankers only';
+CREATE OR REPLACE MASKING POLICY FIRST_NAME_MASK AS (val STRING) RETURNS STRING ->
+  CASE WHEN IS_ROLE_IN_SESSION('C360_BANKER_ROLE') THEN val ELSE LEFT(val, 1) || '.' END
+  COMMENT = 'First name: initial only outside the banker role';
+CREATE OR REPLACE MASKING POLICY DOB_MASK AS (val DATE) RETURNS DATE ->
+  CASE WHEN IS_ROLE_IN_SESSION('C360_BANKER_ROLE') THEN val ELSE DATE_TRUNC(YEAR, val) END
+  COMMENT = 'Date of birth: year only outside the banker role';
+ALTER TABLE CUSTOMERS MODIFY COLUMN EMAIL SET MASKING POLICY PII_TEXT_MASK;
+ALTER TABLE CUSTOMERS MODIFY COLUMN PHONE SET MASKING POLICY PII_TEXT_MASK;
+ALTER TABLE CUSTOMERS MODIFY COLUMN FIRST_NAME SET MASKING POLICY FIRST_NAME_MASK;
+ALTER TABLE CUSTOMERS MODIFY COLUMN DATE_OF_BIRTH SET MASKING POLICY DOB_MASK;
+
+-- --------------------------------------------------------------------------
+-- 9. Semantic view and Cortex Agent for campaign questions
+-- --------------------------------------------------------------------------
+USE SCHEMA CUSTOMER_360_NBA.APP;
+CREATE OR REPLACE SEMANTIC VIEW C360_SV
+  TABLES (
+    HOUSEHOLDS AS V_HOUSEHOLD_CURRENT PRIMARY KEY (HOUSEHOLD_ID)
+      COMMENT = 'One row per household as of 2026-11-30 with balances, holdings, signals, churn score and product propensities',
+    TOUCHES AS V_CAMPAIGN_TOUCHES PRIMARY KEY (TOUCH_ID)
+      COMMENT = 'Every campaign touch sent to a household in the last 12 months, with the response',
+    CANDIDATES AS V_OFFER_CANDIDATES PRIMARY KEY (HOUSEHOLD_ID, OFFER_ID)
+      COMMENT = 'Every active household and offer pair with eligibility rules, propensity and expected value'
+  )
+  RELATIONSHIPS (
+    TOUCH_HOUSEHOLD AS TOUCHES (HOUSEHOLD_ID) REFERENCES HOUSEHOLDS,
+    CANDIDATE_HOUSEHOLD AS CANDIDATES (HOUSEHOLD_ID) REFERENCES HOUSEHOLDS
+  )
+  DIMENSIONS (
+    HOUSEHOLDS.HOUSEHOLD AS HOUSEHOLD_ID COMMENT = 'Household ID such as H00417',
+    HOUSEHOLDS.NAME AS HOUSEHOLD_NAME COMMENT = 'Household display name',
+    HOUSEHOLDS.HH_SEGMENT AS SEGMENT COMMENT = 'Value segment'
+      SAMPLE_VALUES ('Mass market', 'Mass affluent', 'Affluent', 'Small business owner'),
+    HOUSEHOLDS.HH_MARKETING_SEGMENT AS MARKETING_SEGMENT COMMENT = 'Value segment and age band of the primary customer, e.g. Mass market · under 35',
+    HOUSEHOLDS.HH_REGION AS REGION COMMENT = 'Region',
+    HOUSEHOLDS.HH_STATUS AS STATUS COMMENT = 'Active or Attrited' SAMPLE_VALUES ('Active', 'Attrited'),
+    HOUSEHOLDS.FALLING_BALANCES AS BALANCES_FALLING COMMENT = 'TRUE when deposits fell more than 5% in each of the last three months',
+    HOUSEHOLDS.HOLDS_CD AS HAS_CD COMMENT = '1 if the household holds a CD today',
+    HOUSEHOLDS.HOLDS_MORTGAGE AS HAS_MORTGAGE COMMENT = '1 if the household holds a mortgage today',
+    HOUSEHOLDS.HOLDS_CARD AS HAS_CARD COMMENT = '1 if the household holds a credit card today',
+    HOUSEHOLDS.LIFE_EVENT AS NEW_PAYROLL_3M > 0 AND HOME_PURCHASE_3M > 0
+      COMMENT = 'TRUE when a new payroll source and home-purchase spend both appear in the last three months',
+    TOUCHES.CAMPAIGN AS CAMPAIGN_NAME COMMENT = 'Campaign name',
+    TOUCHES.TOUCH_OFFER AS OFFER_NAME COMMENT = 'Offer promoted by the touch',
+    TOUCHES.TOUCH_PRODUCT AS PRODUCT COMMENT = 'Product promoted: CD, SAVINGS, CARD, AUTO' SAMPLE_VALUES ('CD', 'SAVINGS', 'CARD', 'AUTO'),
+    TOUCHES.TOUCH_CHANNEL AS CHANNEL COMMENT = 'Email, App banner, Direct mail',
+    TOUCHES.TOUCH_SEGMENT AS MARKETING_SEGMENT COMMENT = 'Marketing segment of the household touched',
+    TOUCHES.SENT AS SENT_DATE COMMENT = 'Date the touch was sent',
+    TOUCHES.TOUCH_RESPONSE AS RESPONSE COMMENT = 'No response, Opened, Clicked or Accepted',
+    CANDIDATES.CANDIDATE_OFFER AS OFFER_NAME COMMENT = 'Offer name, e.g. 13-month CD special'
+      SAMPLE_VALUES ('13-month CD special', 'High-yield savings', 'Premium rewards card', 'Mortgage pre-approval', 'Auto loan pre-approval', 'Relationship review with a banker'),
+    CANDIDATES.CANDIDATE_PRODUCT AS PRODUCT COMMENT = 'Offer product: CD, SAVINGS, CARD, AUTO, MORTGAGE, RETENTION',
+    CANDIDATES.IS_ELIGIBLE AS ELIGIBLE COMMENT = 'TRUE when every eligibility rule passes (segment, minimum deposits, not already held, not fatigued)',
+    CANDIDATES.REASON_TEXT AS REASON COMMENT = 'Plain-language reason for the offer'
+  )
+  METRICS (
+    HOUSEHOLDS.HOUSEHOLD_COUNT AS COUNT(HOUSEHOLD_ID) COMMENT = 'Number of households',
+    HOUSEHOLDS.TOTAL_DEPOSITS AS SUM(DEPOSITS) COMMENT = 'Deposits (checking, savings, CD) in USD at 2026-11-30',
+    HOUSEHOLDS.AVG_CHURN_SCORE AS AVG(CHURN_SCORE) COMMENT = 'Average 3-month churn score (0 to 1)',
+    HOUSEHOLDS.AVG_CD_PROPENSITY AS AVG(P_CD) COMMENT = 'Average 2-month propensity to open a CD',
+    HOUSEHOLDS.ATTRITION_RATE AS AVG(IFF(STATUS = 'Attrited', 1, 0)) COMMENT = 'Share of households that closed their deposit accounts in the last 12 months',
+    TOUCHES.TOUCH_COUNT AS COUNT(TOUCH_ID) COMMENT = 'Number of campaign touches sent',
+    TOUCHES.RESPONSE_RATE AS AVG(RESPONDED) COMMENT = 'Share of touches clicked or accepted',
+    TOUCHES.ACCEPT_RATE AS AVG(ACCEPTED) COMMENT = 'Share of touches accepted',
+    CANDIDATES.CANDIDATE_COUNT AS COUNT(OFFER_ID) COMMENT = 'Number of household-offer pairs',
+    CANDIDATES.AVG_PROPENSITY AS AVG(PROPENSITY) COMMENT = 'Average 2-month propensity for the offer product',
+    CANDIDATES.TOTAL_EXPECTED_VALUE AS SUM(EXPECTED_VALUE) COMMENT = 'Expected value in USD: propensity x annual offer value'
+  )
+  COMMENT = 'Customer 360 and Next Best Action (synthetic data, as of 2026-11-30)';
+
+CREATE OR REPLACE AGENT C360_AGENT
+  COMMENT = 'Campaign insight assistant for relationship and marketing teams (synthetic data)'
+  FROM SPECIFICATION $$
+  models:
+    orchestration: auto
+  orchestration:
+    budget:
+      seconds: 60
+      tokens: 16000
+  instructions:
+    response: |
+      You help relationship and marketing teams plan campaigns. Always query the data before answering.
+      Lead with the answer (a count or a short ranked list), then one or two sentences on how you got it.
+      When listing households, show the household name, segment, deposits and the relevant score, at most 10 rows.
+      Today is 2026-11-30 in this data set. Scores are illustrative model outputs on synthetic data; offer eligibility
+      and fair-lending review remain the bank's responsibility. Never mention real companies.
+    orchestration: Use the Analyst tool for every data question. For "should get an offer" questions, filter to eligible candidates and sort by expected value.
+    sample_questions:
+      - question: Which households with falling balances should get a CD offer?
+      - question: Which segment has the lowest response rate to the premium card email?
+      - question: How many households show a home-purchase life event and no mortgage campaign touch?
+  tools:
+    - tool_spec:
+        type: cortex_analyst_text_to_sql
+        name: Analyst
+        description: Households, campaign touches and offer candidates
+  tool_resources:
+    Analyst:
+      semantic_view: CUSTOMER_360_NBA.APP.C360_SV
+      execution_environment:
+        type: warehouse
+        warehouse: C360_WH
+  $$;
+
+-- --------------------------------------------------------------------------
+-- 10. Read access for the two app roles (owner's-rights views; masking still applies)
+-- --------------------------------------------------------------------------
+GRANT USAGE ON DATABASE CUSTOMER_360_NBA TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON DATABASE CUSTOMER_360_NBA TO ROLE C360_MARKETING_ROLE;
+GRANT USAGE ON SCHEMA CUSTOMER_360_NBA.APP TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON SCHEMA CUSTOMER_360_NBA.APP TO ROLE C360_MARKETING_ROLE;
+GRANT SELECT ON ALL VIEWS IN SCHEMA CUSTOMER_360_NBA.APP TO ROLE C360_BANKER_ROLE;
+GRANT SELECT ON ALL VIEWS IN SCHEMA CUSTOMER_360_NBA.APP TO ROLE C360_MARKETING_ROLE;
+GRANT SELECT, INSERT ON TABLE CUSTOMER_360_NBA.APP.NBA_ACTIONS TO ROLE C360_BANKER_ROLE;
+GRANT SELECT, INSERT ON TABLE CUSTOMER_360_NBA.APP.NBA_ACTIONS TO ROLE C360_MARKETING_ROLE;
+GRANT SELECT ON SEMANTIC VIEW CUSTOMER_360_NBA.APP.C360_SV TO ROLE C360_BANKER_ROLE;
+GRANT SELECT ON SEMANTIC VIEW CUSTOMER_360_NBA.APP.C360_SV TO ROLE C360_MARKETING_ROLE;
+GRANT USAGE ON AGENT CUSTOMER_360_NBA.APP.C360_AGENT TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON AGENT CUSTOMER_360_NBA.APP.C360_AGENT TO ROLE C360_MARKETING_ROLE;
+-- Live re-scoring in the household view runs the registered models under the app role.
+GRANT USAGE ON SCHEMA CUSTOMER_360_NBA.ML TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON SCHEMA CUSTOMER_360_NBA.ML TO ROLE C360_MARKETING_ROLE;
+GRANT USAGE ON MODEL CUSTOMER_360_NBA.ML.CHURN_MODEL TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON MODEL CUSTOMER_360_NBA.ML.CHURN_MODEL TO ROLE C360_MARKETING_ROLE;
+GRANT USAGE ON MODEL CUSTOMER_360_NBA.ML.PROPENSITY_MODEL TO ROLE C360_BANKER_ROLE;
+GRANT USAGE ON MODEL CUSTOMER_360_NBA.ML.PROPENSITY_MODEL TO ROLE C360_MARKETING_ROLE;
+
+SELECT 'Setup complete' AS STATUS, (SELECT COUNT(*) FROM CUSTOMER_360_NBA.APP.V_NBA_QUEUE) AS QUEUE_ROWS;
