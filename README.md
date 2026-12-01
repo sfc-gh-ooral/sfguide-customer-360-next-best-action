@@ -81,7 +81,7 @@ Measured in November 2026 on an XSMALL warehouse in AWS US East 1, from `WAREHOU
 
 | Step | Time | Cost |
 |---|---|---|
-| `sql/setup.sql`, top to bottom (data generation, 2,713 AI_CLASSIFY calls, Dynamic Tables, Feature Store, training, scoring, explain) | 4.5 to 4.6 minutes (three runs) | About 0.1 warehouse credits, plus about 1.2 AI credits for AI_CLASSIFY (2,713 notes, about 726,000 tokens) |
+| `sql/setup.sql`, top to bottom (data generation, 2,713 AI_CLASSIFY calls, Dynamic Tables, Feature Store, training, scoring, explain) | 4.4 to 4.6 minutes (one run from a clean account, two re-runs) | About 0.1 warehouse credits, plus about 1.2 AI credits for AI_CLASSIFY (2,713 notes, about 726,000 tokens) |
 | Live screens (Portfolio, lists, household view, queue, campaigns) | 1 to 4 seconds per screen | Warehouse time only |
 | Re-score one household (both models from the Model Registry) | 20 to 42 seconds (first call after a warehouse resume is slowest) | Warehouse time only |
 | AI relationship summary (`AI_COMPLETE`) | 7 to 12 seconds | About 0.004 AI credits per summary (`claude-sonnet-4-5`) |
