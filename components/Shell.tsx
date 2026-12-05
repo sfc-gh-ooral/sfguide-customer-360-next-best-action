@@ -8,6 +8,7 @@ import { HOSTED_EXAMPLE } from '@/lib/hosted';
 import { setPreferredMode, type Mode } from '@/lib/mode';
 import { ROLE_IDS, ROLES } from '@/lib/roles';
 import { useC360 } from '@/lib/c360-data';
+import { useDialogKeys } from '@/lib/use-dialog-keys';
 
 export const REPO = 'https://github.com/sfc-gh-ooral/sfguide-customer-360-next-best-action';
 const NAV = [
@@ -47,6 +48,7 @@ function ThemeToggle() {
 function ModeSwitch() {
   const { mode, configured } = useC360();
   const [help, setHelp] = useState(false);
+  useDialogKeys(help, () => setHelp(false));
   if (!mode) return <span className="skeleton inline-block w-[132px] h-8 rounded-full" />;
   const choose = (next: Mode) => {
     if (next === mode) return;
