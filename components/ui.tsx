@@ -44,6 +44,9 @@ export function Powered({ children }: { children: ReactNode }) {
   return <span className="chip chip-sky text-[11px]"><Sparkles className="w-3 h-3" aria-hidden />{children}</span>;
 }
 
+// Recharts colors legend labels with the series color; pale series fail contrast, so labels use ink.
+export const legendText = (value: string) => <span style={{ color: 'var(--ink)' }}>{value}</span>;
+
 export function Skeleton({ h = 120, className = '' }: { h?: number; className?: string }) {
   return <div className={`skeleton ${className}`} style={{ height: h }} aria-hidden />;
 }

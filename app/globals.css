@@ -3,8 +3,8 @@
 /* Tokens: see docs/DESIGN.md. Light is the default; [data-theme=dark] flips them. */
 :root {
   --oat: #F6F3EC; --card: #FFFFFF; --well: #EEE9DD; --line: #DDD5C4; --ink: #15231F; --muted: #55625D;
-  --spruce: #0F4C45; --spruce-ink: #FFFFFF; --spruce-soft: #DCEBE6; --apricot: #F59E6C; --apricot-ink: #B4521F; --apricot-soft: #FCE6D8;
-  --risk: #A3242F; --risk-soft: #F6DEDF; --sky: #2F6690; --sky-soft: #DCE8F2; --good: #1F7A4D; --good-soft: #DDEFE4;
+  --spruce: #0F4C45; --spruce-ink: #FFFFFF; --spruce-soft: #DCEBE6; --apricot: #F59E6C; --apricot-ink: #A54A1B; --apricot-soft: #FCE6D8;
+  --risk: #A3242F; --risk-soft: #F6DEDF; --sky: #2F6690; --sky-soft: #DCE8F2; --good: #1B6F46; --good-soft: #DDEFE4;
   --chart-1: #0F4C45; --chart-2: #4F9C8A; --chart-3: #A9CFC2; --chart-4: #F59E6C; --chart-5: #2F6690; --chart-6: #C9B99A;
   --shadow: 0 1px 2px rgba(21, 35, 31, .06), 0 4px 16px rgba(21, 35, 31, .05);
   color-scheme: light;
@@ -74,6 +74,9 @@
   .ev-bar > span { display: block; height: 100%; background: var(--apricot); border-radius: 99px; }
   input[type="checkbox"] { accent-color: var(--spruce); width: 16px; height: 16px; }
   .field { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: .5rem .7rem; font-size: 13.5px; color: var(--ink); min-width: 0; }
+  .field::placeholder { color: var(--muted); }
+  /* Phone list that replaces a wide table below md, so no number hides behind horizontal scroll. */
+  .rows > li { padding: .75rem 1.25rem; border-top: 1px solid var(--line); }
 }
 
 @keyframes shimmer { to { background-position: -200% 0; } }

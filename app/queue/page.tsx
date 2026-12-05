@@ -25,6 +25,7 @@ export default function QueuePage() {
   const rows = useMemo(() => (data?.rows ?? []).filter((r) => (offer === 'all' || r.offer === offer) && local[r.id]?.action !== 'Suppressed'), [data, offer, local]);
   const maxEv = Math.max(1, ...rows.map((r) => r.expectedValue));
   const picked = rows.filter((r) => sel.has(r.id));
+  const status = (r: QueueRow) => local[r.id] ?? (r.lastAction ? { action: r.lastAction, assignee: r.assignee ?? undefined } : null);
   const toggle = (id: string) => setSel((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const act = async (action: 'Assigned' | 'Suppressed' | 'Exported') => {
@@ -75,12 +76,35 @@ export default function QueuePage() {
               </div>
             </div>
             {msg && <div role="status" className={`mx-5 mb-3 chip ${msg.tone === 'good' ? 'chip-good' : 'chip-risk'} !rounded-lg !py-2 !px-3`}>{msg.text}</div>}
-            <div className="relative overflow-x-auto">
+            <ul className="md:hidden rows text-[13px]">
+              {rows.slice(0, limit).map((r) => {
+                const st = status(r);
+                return (
+                  <li key={r.id} className="grid grid-cols-[auto_1fr] gap-x-3">
+                    <input type="checkbox" className="mt-0.5" checked={sel.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.name}`} />
+                    <div className="min-w-0">
+                      <div className="flex items-baseline justify-between gap-3">
+                        <span className="min-w-0"><span className="tabular mr-1.5" style={{ color: 'var(--muted)' }}>{r.rank}</span><Link href={`/household?id=${r.id}`} className="font-semibold hover:underline">{r.name}</Link></span>
+                        <span className="tabular font-semibold shrink-0">{usd(r.expectedValue)}</span>
+                      </div>
+                      <div className="text-[12px] mt-0.5 tabular" style={{ color: 'var(--muted)' }}>{r.marketingSegment} · {usdShort(r.deposits)} · churn {score(r.churn)}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        <span className="chip chip-nba">{r.offer}</span>
+                        <span className="text-[12px] tabular" style={{ color: 'var(--muted)' }}>propensity {pct(r.propensity, 1)} · {r.channel}</span>
+                        {st && <span className="chip chip-spruce">{st.action}{st.assignee ? ` · ${st.assignee.split(' (')[0]}` : ''}</span>}
+                      </div>
+                      <div className="text-[12.5px] mt-1">{r.reason}</div>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="relative overflow-x-auto hidden md:block">
               <table className="tbl min-w-[940px]">
                 <thead><tr><th className="w-8"><span className="sr-only">Select</span></th><th>#</th><th>Household</th><th>Next best offer</th><th>Reason</th><th>Channel</th><th className="text-right">Expected value</th><th>Status</th></tr></thead>
                 <tbody>
                   {rows.slice(0, limit).map((r) => {
-                    const st = local[r.id] ?? (r.lastAction ? { action: r.lastAction, assignee: r.assignee ?? undefined } : null);
+                    const st = status(r);
                     return (
                       <tr key={r.id}>
                         <td><input type="checkbox" checked={sel.has(r.id)} onChange={() => toggle(r.id)} aria-label={`Select ${r.name}`} /></td>
