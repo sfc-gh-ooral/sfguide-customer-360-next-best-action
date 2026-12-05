@@ -57,7 +57,26 @@ function Body({ d }: { d: Campaigns }) {
       </div>
 
       <Card title="Response by segment and offer" sub="Click or accept rate per touch · darker is better · a slash marks a fatigued cell (3+ touches per household)" pad={false}>
-        <div className="relative overflow-x-auto px-5 pb-5">
+        <ul className="md:hidden rows text-[13px] mt-1">
+          {segments.map((s) => (
+            <li key={s}>
+              <div className="font-semibold mb-1">{s}</div>
+              <ul className="space-y-0.5">
+                {offers.map((o) => {
+                  const c = cell(s, o);
+                  if (!c) return null;
+                  return (
+                    <li key={o} className="flex justify-between gap-3 tabular">
+                      <span className="min-w-0" style={{ color: 'var(--muted)' }}>{o}</span>
+                      <span className="shrink-0"><b>{pct(c.responseRate, 1)}</b> · {c.touchesPerHousehold.toFixed(1)}×{c.touchesPerHousehold >= 3 && <span style={{ color: 'var(--risk)' }}> · fatigued</span>}</span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </li>
+          ))}
+        </ul>
+        <div className="relative overflow-x-auto px-5 pb-5 hidden md:block">
           <table className="tbl min-w-[720px]">
             <thead><tr><th>Segment</th>{offers.map((o) => <th key={o} className="text-center">{o}</th>)}</tr></thead>
             <tbody>
@@ -66,13 +85,14 @@ function Body({ d }: { d: Campaigns }) {
                   {offers.map((o) => {
                     const c = cell(s, o);
                     if (!c) return <td key={o} className="text-center" style={{ color: 'var(--muted)' }}>·</td>;
+                    // Shading caps at 45% so ink text stays at AA contrast on the darkest cell in both themes.
                     const a = Math.min(1, c.responseRate / 0.25);
                     const fat = c.touchesPerHousehold >= 3;
                     return (
                       <td key={o} className="text-center tabular text-[13px]" title={`${int(c.touches)} touches · ${int(c.households)} households · ${pct(c.acceptRate)} accepted`}
-                        style={{ background: `color-mix(in srgb, var(--spruce) ${Math.round(a * 60)}%, transparent)`, color: a > 0.8 ? 'var(--spruce-ink)' : undefined,
+                        style={{ background: `color-mix(in srgb, var(--spruce) ${Math.round(a * 45)}%, transparent)`,
                           backgroundImage: fat ? 'repeating-linear-gradient(135deg, transparent 0 6px, color-mix(in srgb, var(--risk) 22%, transparent) 6px 8px)' : undefined }}>
-                        {pct(c.responseRate, 1)}<div className="text-[10.5px] opacity-80">{c.touchesPerHousehold.toFixed(1)}×</div>
+                        {pct(c.responseRate, 1)}<div className="text-[11px]">{c.touchesPerHousehold.toFixed(1)}×</div>
                       </td>
                     );
                   })}
@@ -85,9 +105,16 @@ function Body({ d }: { d: Campaigns }) {
 
       <div className="grid gap-5 lg:grid-cols-[1fr_1.15fr]">
         <Card title="Campaigns" sub="Last 12 months" pad={false}>
-          <div className="relative overflow-x-auto px-5 pb-5">
-            <table className="tbl min-w-[520px]">
-              <thead><tr><th>Campaign</th><th className="text-right">Touches</th><th className="text-right">Opened</th><th className="text-right">Responded</th><th className="text-right">Accepted</th></tr></thead>
+          <ul className="md:hidden rows text-[13px] mt-1">
+            {d.campaigns.map((c) => (
+              <li key={c.id}>
+                <div className="flex items-baseline justify-between gap-3"><span className="font-semibold min-w-0">{c.name}</span><span className="text-[12px] shrink-0" style={{ color: 'var(--muted)' }}>{c.channel}</span></div>
+                <div className="tabular mt-0.5" style={{ color: 'var(--muted)' }}>{int(c.touches)} touches · {pct(c.openRate, 0)} opened · {pct(c.responseRate, 1)} responded · <span style={{ color: 'var(--ink)' }}>{pct(c.acceptRate, 1)} accepted</span></div>
+              </li>
+            ))}
+          </ul>
+          <div className="relative overflow-x-auto px-5 pb-5 hidden md:block">
+            <table className="tbl"><thead><tr><th>Campaign</th><th className="text-right">Touches</th><th className="text-right">Opened</th><th className="text-right">Responded</th><th className="text-right">Accepted</th></tr></thead>
               <tbody>{d.campaigns.map((c) => (
                 <tr key={c.id}><td className="text-[13px]"><div className="font-semibold">{c.name}</div><div className="text-[11.5px]" style={{ color: 'var(--muted)' }}>{c.channel}</div></td>
                   <td className="text-right tabular">{int(c.touches)}</td><td className="text-right tabular">{pct(c.openRate, 0)}</td>

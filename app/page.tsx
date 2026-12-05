@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { ArrowRight, Gem, Home, MailX, TrendingDown } from 'lucide-react';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PageHeader } from '@/components/Shell';
-import { Card, ErrorBox, Kpi, Powered, Skeleton, SourceNote } from '@/components/ui';
+import { Card, ErrorBox, Kpi, legendText, Powered, Skeleton, SourceNote } from '@/components/ui';
 import { useOp } from '@/lib/c360-data';
 import { int, monthLabel, pct, PRODUCT_LABEL, usdShort } from '@/lib/format';
 import type { Portfolio } from '@/lib/types';
@@ -73,7 +73,7 @@ function Body({ d }: { d: Portfolio }) {
                 <XAxis dataKey="label" tick={{ fontSize: 11.5, fill: 'var(--muted)' }} tickLine={false} axisLine={false} />
                 <YAxis tick={{ fontSize: 11.5, fill: 'var(--muted)' }} tickLine={false} axisLine={false} tickFormatter={(v) => `$${v}`} />
                 <Tooltip {...tip} formatter={(v) => `$${Number(v).toFixed(1)}M`} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
+                <Legend wrapperStyle={{ fontSize: 12 }} formatter={legendText} />
                 <Area dataKey="CHECKING" name="Checking" stackId="1" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.85} />
                 <Area dataKey="SAVINGS" name="Savings" stackId="1" stroke="var(--chart-2)" fill="var(--chart-2)" fillOpacity={0.8} />
                 <Area dataKey="CD" name="CD" stackId="1" stroke="var(--chart-3)" fill="var(--chart-3)" fillOpacity={0.9} />
@@ -106,7 +106,15 @@ function Body({ d }: { d: Portfolio }) {
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="relative overflow-x-auto">
+          <ul className="md:hidden -mx-5 rows text-[13px]">
+            {d.attritionBySegment.map((s) => (
+              <li key={s.segment}>
+                <div className="font-semibold">{s.segment}</div>
+                <div className="tabular mt-0.5" style={{ color: 'var(--muted)' }}>{int(s.households)} households · {int(s.attrited)} attrited ({pct(s.rate)}) · {int(s.atRisk)} at risk now</div>
+              </li>
+            ))}
+          </ul>
+          <div className="relative overflow-x-auto hidden md:block">
             <table className="tbl">
               <thead><tr><th>Segment</th><th className="text-right">Households</th><th className="text-right">Attrited</th><th className="text-right">At risk now</th></tr></thead>
               <tbody>

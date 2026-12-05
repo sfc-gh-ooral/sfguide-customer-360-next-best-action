@@ -143,7 +143,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <Mark />
             <span className="leading-tight">
               <span className="block font-display text-[17px] font-semibold">Customer 360</span>
-              <span className="block text-[10.5px] tracking-[.14em] uppercase" style={{ color: 'var(--muted)' }}>Next Best Action</span>
+              <span className="block text-[11px] tracking-[.12em] uppercase" style={{ color: 'var(--muted)' }}>Next Best Action</span>
             </span>
           </Link>
           <nav className="hidden lg:flex items-center gap-6 self-stretch" aria-label="Main">
