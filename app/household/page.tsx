@@ -6,7 +6,7 @@ import { Suspense, useEffect, useState } from 'react';
 import { ArrowLeft, Check, RefreshCw, Sparkles, X } from 'lucide-react';
 import { Area, AreaChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PageHeader } from '@/components/Shell';
-import { AiLabel, Bar, Card, ErrorBox, Markdown, Powered, Skeleton, SourceNote, Steps } from '@/components/ui';
+import { AiLabel, Bar, Card, ErrorBox, legendText, Markdown, Powered, Skeleton, SourceNote, Steps } from '@/components/ui';
 import { Flags } from '@/components/Flags';
 import { runAi, runRescore, sampleJson, useC360, useOp } from '@/lib/c360-data';
 import { dateLabel, featureLabel, featureValue, monthLabel, pct, PRODUCT_LABEL, score, usd, usdShort } from '@/lib/format';
@@ -86,7 +86,7 @@ function Dossier({ d, source, latencyMs }: { d: HouseholdDetail; source?: 'sampl
                   <XAxis dataKey="label" tick={{ fontSize: 11, fill: 'var(--muted)' }} tickLine={false} axisLine={false} />
                   <YAxis tick={{ fontSize: 11, fill: 'var(--muted)' }} tickLine={false} axisLine={false} tickFormatter={(v) => usdShort(v)} width={54} />
                   <Tooltip {...tip} formatter={(v) => usd(Number(v))} />
-                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Legend wrapperStyle={{ fontSize: 12 }} formatter={legendText} />
                   <Area dataKey="Checking" stackId="1" stroke="var(--chart-1)" fill="var(--chart-1)" fillOpacity={0.85} />
                   <Area dataKey="Savings" stackId="1" stroke="var(--chart-2)" fill="var(--chart-2)" fillOpacity={0.8} />
                   <Area dataKey="CD" stackId="1" stroke="var(--chart-3)" fill="var(--chart-3)" fillOpacity={0.9} />
@@ -166,7 +166,7 @@ function Scores({ d }: { d: HouseholdDetail }) {
             <circle cx="18" cy="18" r="15.5" fill="none" stroke={tone} strokeWidth="4" strokeLinecap="round" strokeDasharray={`${Math.max(1.5, churn * 97.4)} 97.4`} />
           </svg>
           <div className="absolute inset-0 grid place-items-center text-center">
-            <div><div className="font-display text-[22px] font-semibold tabular leading-none" style={{ color: tone }}>{score(churn)}</div><div className="text-[10px] uppercase tracking-wider mt-0.5" style={{ color: 'var(--muted)' }}>churn</div></div>
+            <div><div className="font-display text-[22px] font-semibold tabular leading-none" style={{ color: tone }}>{score(churn)}</div><div className="text-[11px] uppercase tracking-wider mt-0.5" style={{ color: 'var(--muted)' }}>churn</div></div>
           </div>
         </div>
         <div className="text-[13px] min-w-0">
@@ -253,7 +253,7 @@ function Offers({ d }: { d: HouseholdDetail }) {
         {d.offers.map((o, i) => (
           <li key={o.offerId} className={`rounded-xl p-3 border ${i === 0 && o.eligible ? 'chip-nba !rounded-xl' : ''}`} style={{ borderColor: 'var(--line)' }}>
             <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="font-semibold">{i === 0 && o.eligible && <span className="eyebrow !text-[10px] mr-1.5" style={{ color: 'var(--apricot-ink)' }}>Next best action</span>}{o.name}</span>
+              <span className="font-semibold">{i === 0 && o.eligible && <span className="eyebrow mr-1.5" style={{ color: 'var(--apricot-ink)' }}>Next best action</span>}{o.name}</span>
               <span className="tabular text-[13px]">EV <b>{usd(o.expectedValue, 2)}</b> · {pct(o.propensity, 1)}</span>
             </div>
             <div className="text-[12.5px] mt-1" style={{ color: 'var(--muted)' }}>{o.reason} · {o.channel}</div>

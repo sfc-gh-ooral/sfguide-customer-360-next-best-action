@@ -34,7 +34,25 @@ export default function HouseholdsPage() {
       {loading && <Skeleton h={420} />}
       {data && !loading && (
         <Card pad={false} title={`${int(data.total)} households`} sub={data.total > data.rows.length ? `Showing the top ${data.rows.length} by expected value` : undefined}>
-          <div className="relative overflow-x-auto">
+          <ul className="md:hidden rows text-[13px]">
+            {rows.map((h) => (
+              <li key={h.id}>
+                <div className="flex items-baseline justify-between gap-3">
+                  <Link className="font-semibold hover:underline min-w-0" href={`/household?id=${h.id}`}>{h.name}</Link>
+                  <span className="tabular font-semibold shrink-0">{usdShort(h.deposits)}</span>
+                </div>
+                <div className="text-[12px] mt-0.5 tabular" style={{ color: 'var(--muted)' }}>
+                  {h.id} · {h.region} · {h.marketingSegment} · <span style={{ color: (h.depositChange3m ?? 0) < -0.05 ? 'var(--risk)' : undefined }}>{pct(h.depositChange3m, 0)} in 3 mo</span> · profit {usdShort(h.profit12m)} (decile {h.profitDecile})
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                  <Flags h={h} />
+                  {h.bestOffer && <span className="chip chip-nba">{h.bestOffer} · EV {usdShort(h.expectedValue)}</span>}
+                </div>
+              </li>
+            ))}
+            {rows.length === 0 && <li className="text-center py-10" style={{ color: 'var(--muted)' }}>No households match that search.</li>}
+          </ul>
+          <div className="relative overflow-x-auto hidden md:block">
             <table className="tbl min-w-[860px]">
               <thead><tr><th>Household</th><th>Segment</th><th className="text-right">Deposits</th><th className="text-right">3-mo change</th>
                 <th className="text-right">Profit, 12 mo</th><th>Signals</th><th>Best offer</th></tr></thead>

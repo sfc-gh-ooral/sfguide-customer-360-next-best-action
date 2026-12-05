@@ -30,11 +30,12 @@ Text wordmark: "Customer 360" with "Next Best Action" as a small caption. No Sno
 | `ink` | `#15231F` | `#E8EEEA` | Text |
 | `muted` | `#55625D` | `#9DB0A8` | Secondary text (AA on `oat` and `card`) |
 | `spruce` | `#0F4C45` | `#5FC2A9` | Brand, primary buttons, selected tab, main series |
-| `apricot` | `#B4521F` text / `#F59E6C` fill | `#F59E6C` | Next best action only: offer chips, NBA value, the logo arrow |
+| `apricot` | `#A54A1B` text / `#F59E6C` fill | `#F59E6C` | Next best action only: offer chips, NBA value, the logo arrow |
 | `risk` | `#A3242F` | `#F2808A` | Churn risk high, falling balances |
 | `sky` | `#2F6690` | `#8EC1E8` | Secondary chart series (digital, propensity) |
 
-Apricot text on white uses the darker `#B4521F` to pass AA; the light `#F59E6C` is fill only.
+Apricot text uses the darker `#A54A1B` so it passes AA on white and on its own `apricot-soft` chip (4.8:1); the light `#F59E6C` is fill only.
+The same applies to `good` (`#1B6F46`) on `good-soft`.
 
 ## Type
 
@@ -60,3 +61,13 @@ Apricot text on white uses the darker `#B4521F` to pass AA; the light `#F59E6C` 
 - No dark-first graphite shell, amber/lime/cobalt/maroon brand colors, or sidebar navigation used by other packs.
 - No Space Grotesk, IBM Plex, Bricolage, Sora, Figtree, Manrope or Geist.
 - No hero of KPI tiles on a dark band; the hero here is light paper with a single framed screenshot.
+
+## Phones and accessibility
+
+- No key number hides behind horizontal scroll at 390 px. The households list, the NBA queue, the campaign heatmap, the campaigns table and the portfolio attrition table are tables from `md`; below `md` each becomes a `.rows` list that shows the same figures (deposits, expected value, response rate, accepted). The only horizontal scroller on phones is the tab strip.
+- No horizontal page scroll at 390 px.
+- Smallest text is 11 px (eyebrows, the wordmark caption, heatmap touch counts, chart ticks).
+- WCAG AA in both themes. When a pairing fails, darken the text token and keep its hue rather than changing the palette. Chart legend labels use `ink`, not the series color. Heatmap shading caps at 45% spruce so ink text stays readable on the darkest cell.
+- Interactive things are real `<button>`, `<a>`, `<input>` or `<select>`. If a clickable card or row is ever added, give it `role="button"`, `tabIndex=0` and Enter/Space handling.
+- Hover `title`s carry secondary detail only (account ID and open date, a heatmap cell's touch and accept counts); the figure each one describes stays visible.
+- `app/not-found.tsx` keeps the shell and links back to Portfolio and the household list; `app/icon.svg` is the logo mark.
